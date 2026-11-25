@@ -7,7 +7,10 @@ import pandas as pd
 import pyodbc
 import requests
 from user import users
-from warehouse import WAREHOUSE_STATUSES, load_warehouse
+from warehouse import (
+    WAREHOUSE_STATUSES, format_warehouse_tonnage, load_form_castings,
+    load_warehouse, load_warehouse_summary,
+)
 from quality_cost import calculate_quality_cost, REPAIR_RATES, REPAIR_MINUTES, WELDING_MINUTES
 import platform
 from functools import wraps
@@ -4005,8 +4008,8 @@ def production_orders():
 def warehouse():
     warehouse_source = 'forming' if request.args.get('source') == 'forming' else ''
     statuses = {value: label for value, label in WAREHOUSE_STATUSES.items()
-                if value not in ('formed', 'assembled', 'casted')}
-    status = request.args.get('status', 'cooling')
+                if value not in ('formed', 'cooling')}
+    status = request.args.get('status', 'assembled')
     search = request.args.get('q', '').strip()[:100]
     if status not in statuses:
         abort(400, description='Nieprawidłowy etap magazynu.')
@@ -4018,17 +4021,23 @@ def warehouse():
         abort(400, description='Nieprawidłowy numer strony magazynu.')
     cursor = mysql.new_cursor(dictionary=True)
     try:
-        items, total = load_warehouse(cursor, status=status, search=search, page=page)
+        form_status = status in ('assembled', 'casted', 'knockout', 'grinding')
+        client_paging = form_status or status in ('qa_ok', 'qa_nok', 'shipment')
+        items, total = load_warehouse(cursor, status=status, search=search,
+                                      page=None if client_paging else page)
+        details = load_form_castings(cursor, items) if form_status else items
+        summary = load_warehouse_summary(cursor, status, search) if items and not client_paging else []
     finally:
         cursor.close()
     if not items and page > 1:
         return redirect(url_for('warehouse', status=status, q=search,
                                 **({'source': 'forming'} if warehouse_source else {})))
-    return render_template('warehouse.html', items=items, total=total, page=page,
+    return render_template('warehouse.html', items=items, details=details, total=total, page=page,
                            pages=max(1, (total + 99) // 100), first=(page - 1) * 100 + 1,
                            last=(page - 1) * 100 + len(items),
                            status=status, search=search, statuses=statuses,
-                           warehouse_source=warehouse_source)
+                           warehouse_source=warehouse_source, summary=summary,
+                           format_tonnage=format_warehouse_tonnage)
 
 
 @app.route("/display_po_item_details/<id>", methods=['GET'])

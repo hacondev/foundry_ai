@@ -7,8 +7,16 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/bootstrap.min.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/jquery.dataTables.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+  <style>
+    .warehouse-row-hover > tbody > tr:not(:first-child):hover {
+      background-color: rgba(0, 0, 0, .075);
+    }
+  </style>
 </head>
 <body>
+  {% macro casting_link(item) -%}
+    <a class="text-nowrap" href="{{ url_for('quality', sn=item.prefix ~ '-' ~ item.sn) }}" target="_blank" rel="noopener noreferrer" title="Otwórz historię odlewu w Quality"><strong>{{ item.prefix }}-{{ item.sn }}</strong></a>
+  {%- endmacro %}
   {% set from_forming = warehouse_source|default('') == 'forming' %}
   {% set return_endpoint = 'forming' if from_forming else 'quality' %}
   <nav class="navbar navbar-dark sticky-top bg-dark flex-md-nowrap p-0 shadow">
@@ -28,9 +36,14 @@
       </div>
     </nav>
     <main role="main" class="col-md-9 ml-sm-auto col-lg-10 px-md-4">
+      {% set forms = status in ('assembled', 'casted', 'knockout', 'grinding') %}
+      {% set grouped_castings = status in ('casted', 'knockout', 'grinding', 'qa_ok', 'qa_nok', 'shipment') %}
+      {% set grouped_forms = status == 'assembled' or grouped_castings %}
+      {% set casting_view = grouped_castings %}
+      {% set date_label = {'assembled': 'Data montażu', 'casted': 'Data zalania', 'knockout': 'Data wybicia', 'grinding': 'Data oczyszczenia'} %}
       <div class="d-flex justify-content-between align-items-center pt-3 pb-2 mb-3 border-bottom">
         <h1 class="h2">Magazyn</h1>
-        <div><span class="badge badge-secondary mr-2">{{ total }} odlewów</span><a class="btn btn-outline-primary" href="{{ url_for(return_endpoint) }}">{{ 'Powrót do formowania' if from_forming else 'Quality' }}</a></div>
+        <div>{% if status == 'assembled' %}<span class="badge badge-secondary mr-2">{{ total }} form</span>{% endif %}<a class="btn btn-outline-primary" href="{{ url_for(return_endpoint) }}">{{ 'Powrót do formowania' if from_forming else 'Quality' }}</a></div>
       </div>
       <form class="mb-4" method="get" action="{{ url_for('warehouse') }}">
         {% if from_forming %}<input type="hidden" name="source" value="forming">{% endif %}
@@ -48,33 +61,129 @@
           <div class="form-group col-md-2"><button class="btn btn-primary btn-block" type="submit">Pokaż</button></div>
         </div>
       </form>
-      <p class="text-muted">Status to ostatni production_stage w historii odlewu (wpis z największym ID). Jeden wiersz odpowiada jednemu odlewowi; numer MES rozróżnia egzemplarze z tym samym numerem seryjnym.</p>
-      <div class="table-responsive">
-        <table id="warehouse-table" class="table table-striped table-hover table-sm">
-          <thead class="thead-light"><tr><th>MES</th><th>Numer seryjny</th><th>Produkt</th><th>Klient</th><th>Production Order</th><th>Alias / powtórka</th><th>Próba</th><th>Status w historii</th><th>Data zdarzenia</th><th>Operator</th></tr></thead>
+      {% if status != 'assembled' and not casting_view %}
+      {% set summary = summary|default([]) %}
+      {% set summary_weights = summary|map(attribute='weight_kg')|select('number')|list %}
+      {% set summary_quantities = summary|map(attribute='quantity')|select('number')|list %}
+      <section id="warehouse-all-totals" class="mb-3" aria-labelledby="warehouse-all-totals-heading">
+        <h2 class="h5" id="warehouse-all-totals-heading">Podsumowanie wszystkich wyników</h2>
+        <div class="table-responsive">
+        <table class="table table-sm table-bordered warehouse-summary-table" aria-labelledby="warehouse-all-totals-heading">
+          <thead class="thead-light"><tr><th scope="col">Nazwa odlewu</th>{% if forms %}<th scope="col" class="text-right">Liczba form</th>{% endif %}<th scope="col" class="text-right">Liczba odlewów</th><th scope="col" class="text-right">Tonaż [t]</th></tr></thead>
           <tbody>
-          {% for item in items %}
+            {% for row in summary %}
+            <tr><td>{{ row.nazwa_produktu or '—' }}</td>{% if forms %}<td class="text-right">{{ row.entry_count }}</td>{% endif %}<td class="text-right">{{ row.quantity if row.quantity is number else '—' }}</td><td class="text-right" data-order="{{ row.weight_kg if row.weight_kg is number else -1 }}">{{ ('%.4f'|format(row.weight_kg / 1000))|replace('.', ',') if row.weight_kg is number else '—' }}</td></tr>
+            {% endfor %}
+          </tbody>
+          <tfoot class="thead-light font-weight-bold">
+            <tr><th scope="row">Razem</th>{% if forms %}<td class="text-right">{{ summary|sum(attribute='entry_count') }}</td>{% endif %}<td class="text-right">{{ summary_quantities|sum if summary_quantities|length == summary|length else '—' }}</td><td class="text-right">{{ ('%.4f'|format(summary_weights|sum / 1000))|replace('.', ',') if summary_weights|length == summary|length else '—' }}</td></tr>
+          </tfoot>
+        </table>
+        </div>
+      </section>
+      {% endif %}
+      {% set casting_rows = details|default(items) %}
+      {% set totals_rows = casting_rows if casting_view else items %}
+      {% set page_weights = totals_rows|map(attribute='weight_kg')|select('number')|list %}
+      {% set page_tonnage = '—' %}
+      {% if page_weights|length == totals_rows|length %}
+        {% set total_weight = page_weights|sum %}
+        {% set page_tonnage = format_tonnage(total_weight) if status == 'assembled' or casting_view else ('%.4f'|format(total_weight / 1000))|replace('.', ',') %}
+      {% endif %}
+      {% set page_quantities = totals_rows|map(attribute='casting_quantity')|select('number')|list %}
+      {% set page_quantity = page_quantities|sum if page_quantities|length == totals_rows|length else '—' %}
+      {% if grouped_forms %}
+      {% set serial_rows = casting_rows if grouped_castings else details|default([]) %}
+      {% set castings_by_form = dict(serial_rows|groupby('form_id')) %}
+      {% set displayed_forms = casting_rows|unique(attribute='form_id')|list if grouped_castings else items %}
+      {% set castings_by_product = dict(casting_rows|groupby('nazwa_produktu', default='—')) if grouped_castings else {} %}
+      <section class="mb-3" aria-labelledby="warehouse-summary">
+        {% set grouped_headings = {
+          'assembled': 'Podsumowanie form zmontowanych',
+          'casted': 'Podsumowanie form zalanych',
+          'knockout': 'Podsumowanie form wybitych',
+          'grinding': 'Podsumowanie form oczyszczonych',
+          'qa_ok': 'Podsumowanie odlewów odebranych jakościowo — OK',
+          'qa_nok': 'Podsumowanie odlewów odebranych jakościowo — NOK',
+          'shipment': 'Podsumowanie odlewów wysłanych'
+        } %}
+        <h2 class="h5" id="warehouse-summary">{{ grouped_headings[status] }}</h2>
+        <div class="table-responsive">
+          <table class="table table-striped table-sm table-bordered warehouse-row-hover warehouse-summary-table" aria-labelledby="warehouse-summary">
+            <thead class="thead-dark"><tr><th scope="col">MES</th><th scope="col">Numery seryjne odlewów</th><th scope="col">Nazwa odlewu</th>{% if grouped_castings %}<th scope="col">Alias / powtórka</th><th scope="col">Próba</th>{% endif %}<th scope="col" class="text-center">Liczba form</th><th scope="col" class="text-center">Liczba odlewów</th><th scope="col" class="text-center">Tonaż [t]</th></tr></thead>
+            <tbody>
+            {% for product, entries in displayed_forms|groupby('nazwa_produktu', default='—') %}
+              {% set product_rows = castings_by_product[product] if grouped_castings else entries %}
+              {% set weights = product_rows|map(attribute='weight_kg')|select('number')|list %}
+              {% set quantities = product_rows|map(attribute='casting_quantity')|select('number')|list %}
+              {% set weight = weights|sum if weights|length == product_rows|length else none %}
+              <tr>
+                <td>{% for form in entries %}<div>{{ form.form_id }}</div>{% endfor %}</td>
+                <td>
+                  {% for form in entries %}
+                  <div class="text-nowrap">{% for casting in castings_by_form.get(form.form_id, []) %}{{ casting_link(casting) }}{{ ', ' if not loop.last }}{% else %}—{% endfor %}</div>
+                  {% endfor %}
+                </td>
+                <td>{{ product or '—' }}</td>
+                {% if grouped_castings %}
+                <td>{% for form in entries %}<div>{% if form.alias and form.alias|trim and form.alias|trim != '-' %}<span class="badge badge-danger">Powtórka</span>{% else %}—{% endif %}</div>{% endfor %}</td>
+                <td>{% for form in entries %}<div>{{ 'Tak' if form.trail|string == '1' else 'Nie' }}</div>{% endfor %}</td>
+                {% endif %}
+                <td class="text-center">{{ entries|length }}</td><td class="text-center">{{ quantities|sum if quantities|length == product_rows|length else '—' }}</td><td class="text-center" data-order="{{ weight if weight is number else -1 }}">{{ format_tonnage(weight) if weight is number else '—' }}</td>
+              </tr>
+            {% endfor %}
+            </tbody>
+            <tfoot class="thead-light font-weight-bold">
+              <tr><th scope="row">Razem</th><td></td><td></td>{% if grouped_castings %}<td></td><td></td>{% endif %}<td class="text-center">{{ displayed_forms|length }}</td><td class="text-center">{{ page_quantity }}</td><td class="text-center">{{ page_tonnage }}</td></tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
+      {% else %}
+      <p class="text-muted">{% if forms %}Lista pokazuje odlewy przypisane do form na bieżącej stronie.{% else %}Status pochodzi z ostatniego wpisu w historii odlewu według ID.{% endif %} Każdy wiersz odpowiada jednemu odlewowi.</p>
+      <div class="table-responsive{% if casting_view %} mb-3{% endif %}">
+        <table id="warehouse-table" class="table table-striped table-sm {{ 'table-bordered warehouse-row-hover' if casting_view else 'table-hover' }}">
+          <thead class="{{ 'thead-dark' if casting_view else 'thead-light' }}"><tr><th>MES</th><th>Numer seryjny</th><th>Produkt</th>{% if not casting_view %}<th>Klient</th><th>Production Order</th>{% endif %}<th>Alias / powtórka</th><th>Próba</th>{% if casting_view %}<th class="text-center">Liczba odlewów</th><th class="text-center">Tonaż [t]</th>{% else %}<th>{{ 'Aktualny status' if forms else 'Status w historii' }}</th><th>{{ date_label.get(status, 'Data zdarzenia') }}</th><th>{{ 'Zmodyfikował' if forms and status != 'grinding' else 'Operator' }}</th>{% endif %}</tr></thead>
+          <tbody>
+          {% for item in casting_rows %}
             <tr>
-              <td>{{ item.form_id }}</td><td class="text-nowrap"><a href="{{ url_for('quality', sn=item.prefix ~ '-' ~ item.sn) }}" target="_blank" rel="noopener noreferrer" title="Otwórz historię odlewu w Quality"><strong>{{ item.prefix }}-{{ item.sn }}</strong></a></td>
-              <td>{{ item.nazwa_produktu or '—' }}</td><td>{{ item.customer or '—' }}</td><td>{{ item.mes_po_id or '—' }}</td>
+              <td>{{ item.form_id }}</td><td>{% if item.sn is not none %}{{ casting_link(item) }}{% else %}—{% endif %}</td>
+              <td>{{ item.nazwa_produktu or '—' }}</td>{% if not casting_view %}<td>{{ item.customer or '—' }}</td><td>{{ item.mes_po_id or '—' }}</td>{% endif %}
               {% set has_alias = item.alias and item.alias|trim and item.alias|trim != '-' %}
               <td>{% if has_alias %}<span class="badge badge-danger">Powtórka</span>{% else %}—{% endif %}</td>
               <td>{{ 'Tak' if item.trail|string == '1' else 'Nie' }}</td>
+              {% if casting_view %}
+              <td class="text-center">{{ item.casting_quantity }}</td>
+              <td class="text-center" data-order="{{ item.weight_kg if item.weight_kg is number else -1 }}">{{ format_tonnage(item.weight_kg) if item.weight_kg is number else '—' }}</td>
+              {% else %}
               <td><span class="badge {{ 'badge-success' if item.production_stage == 'qa_ok' else 'badge-danger' if item.production_stage == 'qa_nok' else 'badge-secondary' }}">{{ item.production_stage }}</span></td>
               <td class="text-nowrap">{{ item.czas or '—' }}</td><td>{{ item.operator or '—' }}</td>
+              {% endif %}
             </tr>
           {% endfor %}
           </tbody>
+          {% if casting_view or items %}
+          <tfoot id="warehouse-totals" class="thead-light font-weight-bold">
+            {% if casting_view %}
+            <tr><th scope="row">Razem</th><td></td><td></td><td></td><td></td><td class="text-center">{{ page_quantity }}</td><td class="text-center">{{ page_tonnage }}</td></tr>
+            {% else %}
+            <tr><th scope="row" colspan="10" class="text-right">Razem na stronie: {{ page_quantity }} odlewów · Tonaż [t]: {{ page_tonnage }}</th></tr>
+            {% endif %}
+          </tfoot>
+          {% endif %}
         </table>
       </div>
+      {% endif %}
+      {% if status != 'assembled' and not casting_view %}
       <div class="d-flex justify-content-between align-items-center mb-4">
-        <span class="text-muted">{% if total %}Pozycje {{ first }}–{{ last }} z {{ total }}{% else %}0 pozycji{% endif %}</span>
+        <span class="text-muted">{% if total %}{{ 'Formy' if forms else 'Pozycje' }} {{ first }}–{{ last }} z {{ total }}{% else %}0 pozycji{% endif %}</span>
         <nav aria-label="Strony magazynu"><ul class="pagination mb-0">
           <li class="page-item{% if page <= 1 %} disabled{% endif %}"><a class="page-link" href="{{ url_for('warehouse', status=status, q=search, page=page-1, **({'source': 'forming'} if from_forming else {})) if page > 1 else '#' }}"{% if page <= 1 %} aria-disabled="true" tabindex="-1"{% endif %}>Poprzednia</a></li>
           <li class="page-item disabled"><span class="page-link">{{ page }} / {{ pages }}</span></li>
           <li class="page-item{% if page >= pages %} disabled{% endif %}"><a class="page-link" href="{{ url_for('warehouse', status=status, q=search, page=page+1, **({'source': 'forming'} if from_forming else {})) if page < pages else '#' }}"{% if page >= pages %} aria-disabled="true" tabindex="-1"{% endif %}>Następna</a></li>
         </ul></nav>
       </div>
+      {% endif %}
     </main>
   </div></div>
   <script src="{{ url_for('static', filename='js/jquery.slim.min.js') }}"></script>
@@ -84,13 +193,44 @@
   <script>
     feather.replace();
     $(function () {
+      $('.warehouse-summary-table').DataTable({
+        paging: {{ 'true' if grouped_forms else 'false' }},
+        {% if grouped_forms %}
+        pageLength: 50,
+        lengthMenu: [[50, 100, -1], [50, 100, 'Wszystkie']],
+        {% endif %}
+        searching: false,
+        info: false,
+        order: [],
+        autoWidth: {{ 'true' if grouped_forms else 'false' }},
+        columnDefs: [{ targets: {{ '[-3, -2, -1]' if grouped_forms else '[1, 2, -1]' }}, type: 'num' }],
+        language: {
+          lengthMenu: 'Pokaż _MENU_ wierszy',
+          emptyTable: 'Brak wyników.',
+          paginate: { previous: 'Poprzednia', next: 'Następna' },
+          aria: {
+            sortAscending: ': sortuj rosnąco',
+            sortDescending: ': sortuj malejąco'
+          }
+        }
+      });
       $('#warehouse-table').DataTable({
+        {% if casting_view %}
+        paging: true,
+        searching: false,
+        columnDefs: [{ targets: [5, 6], type: 'num' }],
+        pageLength: 50,
+        lengthMenu: [[50, 100, -1], [50, 100, 'Wszystkie']],
+        {% else %}
         paging: false,
         lengthChange: false,
+        {% endif %}
         order: [],
-        autoWidth: false,
+        autoWidth: {{ 'true' if casting_view else 'false' }},
         language: {
           search: 'Szukaj w tabeli:',
+          lengthMenu: 'Pokaż _MENU_ wierszy',
+          paginate: { previous: 'Poprzednia', next: 'Następna' },
           emptyTable: 'Brak odlewów na wybranym etapie spełniających kryteria wyszukiwania.',
           zeroRecords: 'Brak pasujących odlewów.',
           info: 'Wyświetlono _TOTAL_ odlewów',
