@@ -136,7 +136,6 @@
                     <option value="spawanie">spawanie</option>
                     <option value="szlifowanie">szlifowanie</option>
                     <option value="szpachlowanie">szpachlowanie</option>
-                    <option value="wkręcenie redukcji">wkręcenie redukcji</option>
                     <option value="śrutowanie">śrutowanie</option>
                     <option value="Poprawa gwintu">Naprawa gwintu</option>
                   </select>
@@ -147,6 +146,11 @@
               <select class="form-control" id="czas_naprawy" name="czas_naprawy" disabled>
                 <option value="">Wybierz czas</option>
               </select>
+            </div>
+            <div class="form-group" id="reduction-count-group" hidden>
+              <label for="liczba_redukcji">Liczba redukcji:</label>
+              <input type="text" class="form-control" id="liczba_redukcji" name="liczba_redukcji"
+                     inputmode="numeric" pattern="0*[1-9][0-9]*" disabled>
             </div>
             <div class="form-group">
               <label for="quality-cost">Koszt złej jakości [PLN]:</label>
@@ -506,7 +510,6 @@
                                   {% if entry['decyzja'] != 'złomować' %}<option value="złomować">złomować</option>{% endif %}
                                   {% if entry['decyzja'] != 'spawanie' %}<option value="spawanie">spawanie</option>{% endif %}
                                   {% if entry['decyzja'] != 'szlifowanie' %}<option value="szlifowanie">szlifowanie</option>{% endif %}
-                                  {% if entry['decyzja'] != 'wkręcenie redukcji' %}<option value="wkręcenie redukcji">wkręcenie redukcji</option>{% endif %}
                                 </select>
                           </div> -->
               
@@ -728,11 +731,15 @@
         const decision = document.querySelector('select#decyzja');
         const minutes = document.getElementById('czas_naprawy');
         const group = document.getElementById('repair-time-group');
+        const reductions = document.getElementById('liczba_redukcji');
+        const reductionGroup = document.getElementById('reduction-count-group');
         const output = document.getElementById('quality-cost');
         const info = document.getElementById('quality-cost-info');
         const rates = {{ repair_rates|tojson }};
         const shortTimes = {{ repair_minutes|tojson }};
         const weldingTimes = {{ welding_minutes|tojson }};
+        const threadRepairDecisions = {{ thread_repair_decisions|tojson }};
+        const threadRepairUnitCost = Number({{ thread_repair_unit_cost|tojson }});
         const weight = Number({{ weight_kg|tojson }});
         function showCost() {
           const key = decision.value.trim().toLowerCase();
@@ -746,6 +753,12 @@
             }
             cost = 5045 * weight / 1000;
             info.textContent = '5045 PLN/t × ' + (weight / 1000) + ' t';
+          } else if (threadRepairDecisions.includes(key)) {
+            if (!reductions.value || !reductions.validity.valid) {
+              output.value = 'Podaj liczbę redukcji';
+              return;
+            }
+            cost = threadRepairUnitCost * Number(reductions.value);
           } else if (rates[key]) {
             info.textContent = rates[key].replace('.', ',') + ' PLN/min';
             if (!minutes.value) { output.value = 'Wybierz czas naprawy'; return; }
@@ -756,6 +769,10 @@
         function changeDecision() {
           const key = decision.value.trim().toLowerCase();
           const needsTime = Boolean(rates[key]);
+          const needsReductions = threadRepairDecisions.includes(key);
+          reductionGroup.hidden = !needsReductions;
+          reductions.disabled = !needsReductions;
+          reductions.required = needsReductions;
           group.hidden = !needsTime;
           minutes.disabled = !needsTime;
           minutes.required = needsTime;
@@ -769,6 +786,7 @@
         }
         decision.addEventListener('change', changeDecision);
         minutes.addEventListener('change', showCost);
+        reductions.addEventListener('input', showCost);
         changeDecision();
       })();
     </script>

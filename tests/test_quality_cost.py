@@ -22,7 +22,13 @@ class QualityCostTest(unittest.TestCase):
             self.assertEqual(calculate_quality_cost(decision, '60'), Decimal(rate) * 60)
         self.assertEqual(calculate_quality_cost('szlifowanie', '15'), Decimal('10.50'))
         self.assertEqual(calculate_quality_cost('szpachlowanie', '15'), Decimal('9.45'))
-        self.assertEqual(calculate_quality_cost('Naprawa gwintu', '15'), Decimal('19.50'))
+
+    def test_thread_repair_cost_requires_a_positive_integer_reduction_count(self):
+        for decision in ('Naprawa gwintu', 'Poprawa gwintu'):
+            self.assertEqual(calculate_quality_cost(decision, reduction_count='3'), Decimal('58.11'))
+        for count in (None, '', '0', '-1', '1.5', '1e2', '999999999'):
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                calculate_quality_cost('Naprawa gwintu', '15', reduction_count=count)
 
     def test_scrap_converts_kg_to_tonnes_and_rounds(self):
         self.assertEqual(calculate_quality_cost('złomować', weight_kg=250), Decimal('1261.25'))
@@ -75,6 +81,19 @@ class QualityCostTest(unittest.TestCase):
         self.assertFalse(writes)
         self.assertEqual(response.location, '/defects_item/100_999')
         self.assertTrue(messages)
+
+        payload['decyzja'] = 'Poprawa gwintu'
+        with app.test_request_context(method='POST', data=payload):
+            session['user'] = 'operator'
+            response = scope['add_defect']('100_999')
+        self.assertFalse(writes)
+        self.assertEqual(response.location, '/defects_item/100_999')
+
+        payload['liczba_redukcji'] = '3'
+        with app.test_request_context(method='POST', data=payload):
+            session['user'] = 'operator'
+            scope['add_defect']('100_999')
+        self.assertEqual(writes[0][1][-1], Decimal('58.11'))
 
     def test_template_parses(self):
         Environment().parse(Path('templates/defects_item.html').read_text(encoding='utf-8'))

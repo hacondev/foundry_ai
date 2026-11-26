@@ -11,7 +11,10 @@ from warehouse import (
     WAREHOUSE_STATUSES, format_warehouse_tonnage, load_form_castings,
     load_warehouse, load_warehouse_summary,
 )
-from quality_cost import calculate_quality_cost, REPAIR_RATES, REPAIR_MINUTES, WELDING_MINUTES
+from quality_cost import (
+    calculate_quality_cost, REPAIR_RATES, REPAIR_MINUTES, WELDING_MINUTES,
+    THREAD_REPAIR_DECISIONS, THREAD_REPAIR_UNIT_COST,
+)
 import platform
 from functools import wraps
 from urllib.parse import urlsplit, unquote
@@ -7344,7 +7347,9 @@ def defects_item(id):
             abort(404)
         return render_template("defects_item.html", item_idsn_glob=id, attachments=res, defects=res2, defnum=defnum,
                                nazwa=product[0]['nazwa_produktu'], weight_kg=product[0]['waga_zeliwa'],
-                               repair_rates=REPAIR_RATES, repair_minutes=REPAIR_MINUTES, welding_minutes=WELDING_MINUTES)
+                               repair_rates=REPAIR_RATES, repair_minutes=REPAIR_MINUTES, welding_minutes=WELDING_MINUTES,
+                               thread_repair_decisions=THREAD_REPAIR_DECISIONS,
+                               thread_repair_unit_cost=str(THREAD_REPAIR_UNIT_COST))
     
 @app.route("/add_inspection_liebherr", methods=['POST'])
 def add_inspection_liebherr():
@@ -7781,7 +7786,10 @@ def add_defect(id):
         if not product:
             abort(404)
         try:
-            cost = calculate_quality_cost(decyzja, request.form.get('czas_naprawy'), product[0]['waga_zeliwa'])
+            cost = calculate_quality_cost(
+                decyzja, request.form.get('czas_naprawy'), product[0]['waga_zeliwa'],
+                reduction_count=request.form.get('liczba_redukcji'),
+            )
         except ValueError as error:
             flash(str(error))
             return redirect(url_for('defects_item', id=id))
