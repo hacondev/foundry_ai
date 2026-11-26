@@ -445,14 +445,18 @@ def history(produkt_id, production_stage, operator):
     query_update(query)
     return True
 
-def history_qa(produkt_id, sn, prefix, production_stage, operator):
+def history_qa(produkt_id, sn, prefix, production_stage, operator, *, cursor=None):
     if len(prefix) == 0:
         prefix = 'XX'
     if len(sn) == 0:
         prefix = '0'
     query = """INSERT INTO lista_formowania_historia_v2
         (produkt_id, sn, prefix, production_stage, operator) VALUES (%s, %s, %s, %s, %s)"""
-    query_update_null_in_sql(query, (produkt_id, sn, prefix, production_stage, operator))
+    params = (produkt_id, sn, prefix, production_stage, operator)
+    if cursor is None:
+        query_update_null_in_sql(query, params)
+    else:
+        cursor.execute(query, params)
     return True
 
 def check_formed_on(items):
@@ -4870,9 +4874,8 @@ def find_product():
             i['defect'] = '-'
             i['customer'] = 'Still'
         
-        products = query_db("SELECT nazwa FROM `produkty`")
+    return render_qa_knockout_report('Still', final_list_of_results)
 
-    return render_template("qa_report_still.html", items=final_list_of_results, customer='Still', products=products)
 
 @app.route("/find_product_kion_polska", methods=['POST', 'GET'])
 def find_product_kion_polska():
@@ -4941,18 +4944,17 @@ def find_product_kion_polska():
             else:
                 i['defect'] = res['defect']
              
-            i['customer'] = 'Still'
+            i['customer'] = 'Kion Polska'
 
         else:
             i['operator'] = '-'
             i['czas'] = '-'
             i['result'] = '-'
             i['defect'] = '-'
-            i['customer'] = 'Still'
+            i['customer'] = 'Kion Polska'
         
-        products = query_db("SELECT nazwa FROM `produkty`")
+    return render_qa_knockout_report('Kion Polska', final_list_of_results)
 
-    return render_template("qa_report_kion.html", items=final_list_of_results, customer='Still', products=products)
 
 @app.route("/claims", methods=['POST', 'GET'])
 def claims():
@@ -5462,341 +5464,209 @@ def defects_to_dispaly_cs_tmp():
 
     return render_template("casting_report_tmp.html", items=final_list_of_results, report_name="QA DEFECTS")
 
+QA_DEFAULT_FORM_LIMIT = 200
+
+
+QA_KNOCKOUT_REPORTS = {
+    'Liebherr': (
+        'qa_report.html',
+        'liebherr_inspection',
+        ('lakier_na_sucho', 'struktura', 'jakosc_napisow', 'pow_pod_naklejke', 'pomiar_koloru_lab'),
+        ('lakier_na_sucho_pomiar', 'pomiar_koloru_lab_pomiar', 'waga_lhe', 'polysk_ral_9005'),
+    ),
+    'Mecalac France': (
+        'qa_report_mec_fr.html',
+        'mecalac_fr_inspection',
+        ('ocena_powierzchni_bp', 'ocena_powierzchni_cnc', 'jakosc_struktury', 'czystosc'),
+        ('lakier_na_sucho_pomiar',),
+    ),
+    'Mecalac Germany': ('qa_report_mec_fr.html', None, (), ()),
+    'Mitsubishi Spain': (
+        'qa_report_mit_sp.html',
+        'mitsubishi_inspection',
+        ('kontury', 'ocena_powierzchni'),
+        ('polysk_ral_9005', 'polysk_mitsu_green', 'kolor1', 'kolor1_wynik', 'kolor2', 'kolor2_wynik'),
+    ),
+    'Mitsubishi Finland': (
+        'qa_report_mit_fin.html',
+        'mitsubishi_inspection',
+        ('kontury', 'ocena_powierzchni'),
+        ('polysk_ral_9005', 'polysk_mitsu_green', 'kolor1', 'kolor1_wynik', 'kolor2', 'kolor2_wynik'),
+    ),
+    'Still': (
+        'qa_report_still.html',
+        'still_inspection',
+        (),
+        ('defect',),
+    ),
+    'Kion Polska': (
+        'qa_report_kion.html',
+        'kion_inspection',
+        (),
+        ('defect',),
+    ),
+}
+
+
+def qa_knockout_items(customer, prefix=None, sn=None, *, form_limit=QA_DEFAULT_FORM_LIMIT):
+    _, inspection_table, checks, extra_measurements = QA_KNOCKOUT_REPORTS[customer]
+    measurements = ('operator', 'czas', *extra_measurements)
+    result_column = 'result_inspection' if customer in ('Still', 'Kion Polska') else 'result'
+    inspection_cte = inspection_join = ''
+    inspection_fields = 'NULL AS inspection_id'
+    if inspection_table:
+        inspection_cte = f""",
+        latest_inspections AS (
+            SELECT inspection.ids, inspection.sn, MAX(inspection.id) AS id
+            FROM {inspection_table} AS inspection
+            JOIN selected_forms AS form ON form.id = inspection.ids
+            GROUP BY inspection.ids, inspection.sn
+        )
+        """
+        inspection_join = f"""
+        LEFT JOIN latest_inspections ON latest_inspections.ids = serial.id
+                                    AND latest_inspections.sn = serial.sn
+        LEFT JOIN {inspection_table} AS inspection ON inspection.id = latest_inspections.id
+        """
+        inspection_fields = ', '.join((
+            'inspection.id AS inspection_id',
+            f'inspection.{result_column} AS result_inspection',
+            *(f'inspection.{field}' for field in (*checks, *measurements)),
+        ))
+    if sn is None:
+        form_source = """
+            JOIN (
+                SELECT history.produkt_id, MAX(history.czas) AS knockout_time
+                FROM lista_formowania_historia_v2 AS history
+                JOIN lista_formowania_v2 AS knockout_form
+                  ON knockout_form.id = history.produkt_id
+                JOIN produkty AS knockout_product
+                  ON knockout_product.produkt_id = knockout_form.id_produktu
+                WHERE history.production_stage = 'knockout'
+                  AND knockout_product.customer = %s
+                GROUP BY history.produkt_id
+                ORDER BY knockout_time DESC, history.produkt_id DESC
+                LIMIT %s
+            ) AS knockout ON knockout.produkt_id = form.id
+        """
+        knockout_time = "knockout.knockout_time"
+        form_filter = ""
+        form_params = (customer, form_limit)
+        serial_filter = ""
+        serial_params = ()
+    else:
+        form_source = ""
+        knockout_time = "NULL"
+        mold_serials = ", ".join(f"mold.model{slot}_sn" for slot in range(1, 9))
+        form_filter = f"""
+            WHERE form.item_status IN ('casted', 'cooling', 'knockout', 'grinding')
+            AND product.customer = %s
+            AND form.id IN (
+                SELECT mold.produkt_id FROM lista_formowania_formy_v2 AS mold
+                WHERE mold.prefix = %s
+                  AND %s IN ({mold_serials})
+            )
+        """
+        form_params = (customer, prefix, sn)
+        serial_filter = "AND serial.sn = %s"
+        serial_params = (sn,)
+
+    items = query_db(f"""
+        WITH selected_forms AS (
+            SELECT DISTINCT form.id, form.nazwa_produktu, form.prefix, form.alias,
+                   form.trail, form.repeated, {knockout_time} AS knockout_time
+            FROM lista_formowania_v2 AS form
+            {form_source}
+            JOIN produkty AS product ON product.produkt_id = form.id_produktu
+            {form_filter}
+        ),
+        selected_serials AS (
+            SELECT serial.id AS serial_id, serial.sn, serial.prefix AS serial_prefix,
+                   form.*
+            FROM selected_forms AS form
+            JOIN lista_formowania_sn AS serial ON serial.produkt_id = form.id
+            WHERE serial.param1 = '0' {serial_filter}
+        ),
+        latest_defects AS (
+            SELECT defect.form_id, defect.sn, MAX(defect.id) AS id
+            FROM defects AS defect
+            JOIN selected_forms AS form ON form.id = defect.form_id
+            GROUP BY defect.form_id, defect.sn
+        ){inspection_cte}
+        SELECT serial.id, serial.sn, serial.serial_prefix, serial.prefix,
+               serial.nazwa_produktu AS product_name, serial.alias, serial.trail,
+               serial.repeated,
+               EXISTS (
+                   SELECT 1 FROM lista_formowania_historia_v2 AS history
+                   WHERE history.produkt_id = serial.id
+               ) AND serial.id IN (
+                   SELECT mold.produkt_id FROM lista_formowania_formy_v2 AS mold
+               ) AS has_details,
+               defect.id AS defect_id, defect.czas AS defect_time,
+               defect.decyzja, defect.wada,
+               {inspection_fields}
+        FROM selected_serials AS serial
+        LEFT JOIN latest_defects ON latest_defects.form_id = serial.id
+                                AND latest_defects.sn = serial.sn
+        LEFT JOIN defects AS defect ON defect.id = latest_defects.id
+        {inspection_join}
+        ORDER BY serial.knockout_time DESC, serial.id DESC, serial.serial_id
+    """, form_params + serial_params)
+
+    for item in items:
+        item['customer'] = customer
+        if item['has_details']:
+            item['scrap'] = int(item['repeated'] != '0')
+            item['scrap_cast'] = 'yes' if item['scrap'] else 'no'
+            item['alias'] = item['alias'] or '-'
+            item['trail'] = item['trail'] or '-'
+        else:
+            item['prefix'] = item['serial_prefix']
+            item['alias'] = '-'
+            for field in ('product_name', 'trail'):
+                del item[field]
+
+        if item['defect_id'] is None:
+            item.update(data_defectu='-', decyzja='-', wada='-')
+        else:
+            item['data_defectu'] = str(item['defect_time'])
+
+        if item['inspection_id'] is None:
+            item.update(dict.fromkeys((*checks, *measurements, 'result_inspection'), '-'))
+        else:
+            for field in checks:
+                item[field] = 'OK' if item[field] == '1' else 'NOK'
+            if 'defect' in item and item['defect'] is None:
+                item['defect'] = '-'
+            if customer == 'Liebherr':
+                for field in ('waga_lhe', 'polysk_ral_9005'):
+                    if item[field] is None:
+                        item[field] = '-'
+
+    return items if sn is None else filter_by_sn_and_prefix(items, sn, prefix)
+
+
+def render_qa_knockout_report(customer, items, form_limit=QA_DEFAULT_FORM_LIMIT):
+    products = query_db(
+        "SELECT DISTINCT nazwa FROM produkty WHERE customer = %s ORDER BY nazwa", (customer,),
+    ) if customer in ('Still', 'Kion Polska') else []
+    return render_template(
+        QA_KNOCKOUT_REPORTS[customer][0], items=items, customer=customer,
+        form_limit=form_limit, products=products,
+    )
+
+
 @app.route("/qa_report/<customer>", methods=['POST', 'GET'])
 def qa_report(customer):
+    if customer in QA_KNOCKOUT_REPORTS:
+        form_limit = request.form.get('n_items', type=int)
+        if form_limit is None or form_limit < 1:
+            form_limit = QA_DEFAULT_FORM_LIMIT
+        items = qa_knockout_items(customer, form_limit=form_limit)
+        return render_qa_knockout_report(customer, items, form_limit)
 
-    query = "SELECT id FROM lista_formowania_v2 tab1 LEFT JOIN produkty tab2 ON tab1.id_produktu = tab2.produkt_id WHERE tab1.item_status IN('casted', 'cooling', 'knockout', 'grinding') AND tab2.customer ='" + customer + "' ORDER BY id DESC LIMIT " + str(200)
-    final_list_of_results = []
-    counterweights = query_db(query)
+    return render_template("no_form.html")
 
-    for i in counterweights:
-        list_of_counterweights = items_data(i['id'])
-
-        for i in list_of_counterweights:
-            try:
-                query = "SELECT decyzja, wada, czas FROM `defects` WHERE sn=" + str(i['sn']) + " AND form_id=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-            
-            results = query_db_first(query)
-
-            try:
-                i['data_defectu'] = str(results['czas'])
-            except TypeError:
-                i['data_defectu'] = '-'
-
-            try:
-                i['decyzja'] = results['decyzja']
-            except TypeError:
-                i['decyzja'] = '-'
-
-            try:
-                i['wada'] = results['wada']
-            except TypeError:
-                i['wada'] = '-'
-
-            final_list_of_results.append(i)
-
-    if customer == 'Liebherr':
-        for i in final_list_of_results:
-            try:
-                query = "SELECT * FROM `liebherr_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-
-            res = query_db_first(query)
-
-            try:
-                i['result_inspection'] = res['result']
-            except TypeError:
-                i['result_inspection'] = '-'
-
-            if i['result_inspection'] != '-':
-
-                i['lakier_na_sucho_pomiar'] = res['lakier_na_sucho_pomiar'] 
-                i['pomiar_koloru_lab_pomiar'] = res['pomiar_koloru_lab_pomiar']
-                i['operator'] = res['operator']
-                i['czas'] = res['czas']
-                i['customer'] = customer
-                
-                if res['waga_lhe'] == None:
-                    i['waga_lhe'] = '-'
-                else:
-                    i['waga_lhe'] = res['waga_lhe']
-
-                if res['polysk_ral_9005'] == None:
-                    i['polysk_ral_9005'] = '-'
-                else:
-                    i['polysk_ral_9005'] = res['polysk_ral_9005']
-
-                if res['lakier_na_sucho'] == '1':
-                    i['lakier_na_sucho'] = 'OK'
-                else:
-                    i['lakier_na_sucho'] = 'NOK'
-
-                if res['struktura'] == '1':
-                    i['struktura'] = 'OK'
-                else:
-                    i['struktura'] = 'NOK'
-
-                if res['jakosc_napisow'] == '1':
-                    i['jakosc_napisow'] = 'OK'
-                else:
-                    i['jakosc_napisow'] = 'NOK'
-
-                if res['pow_pod_naklejke'] == '1':
-                    i['pow_pod_naklejke'] = 'OK'
-                else:
-                    i['pow_pod_naklejke'] = 'NOK'
-
-                if res['pomiar_koloru_lab'] == '1':
-                    i['pomiar_koloru_lab'] = 'OK'
-                else:
-                    i['pomiar_koloru_lab'] = 'NOK'
-
-            else:
-                i['lakier_na_sucho_pomiar'] = '-'
-                i['lakier_na_sucho'] = '-'
-                i['struktura'] = '-'
-                i['jakosc_napisow'] = '-'
-                i['pow_pod_naklejke'] = '-'
-                i['pomiar_koloru_lab'] = '-'
-                i['pomiar_koloru_lab_pomiar'] = '-'
-                i['operator'] = '-'
-                i['czas'] = '-'
-                i['waga_lhe'] = '-'
-                i['polysk_ral_9005'] = '-'
-                i['customer'] = customer
-
-        return render_template("qa_report.html", items=final_list_of_results, customer=customer)
-
-    elif customer == 'Mecalac France':
-        for i in final_list_of_results:
-            try:
-                query = "SELECT * FROM `mecalac_fr_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-
-            res = query_db_first(query)
-
-            try:
-                i['result_inspection'] = res['result']
-            except TypeError:
-                i['result_inspection'] = '-'
-
-            if i['result_inspection'] != '-':
-                i['lakier_na_sucho_pomiar'] = res['lakier_na_sucho_pomiar'] 
-                if res['ocena_powierzchni_bp'] == '1':
-                    i['ocena_powierzchni_bp'] = 'OK'
-                else:
-                    i['ocena_powierzchni_bp'] = 'NOK'
-                if res['ocena_powierzchni_cnc'] == '1':
-                    i['ocena_powierzchni_cnc'] = 'OK'
-                else:
-                    i['ocena_powierzchni_cnc'] = 'NOK'
-                if res['jakosc_struktury'] == '1':
-                    i['jakosc_struktury'] = 'OK'
-                else:
-                    i['jakosc_struktury'] = 'NOK'
-                if res['czystosc'] == '1':
-                    i['czystosc'] = 'OK'
-                else:
-                    i['czystosc'] = 'NOK'
-                i['operator'] = res['operator']
-                i['czas'] = res['czas']
-                i['customer'] = customer
-
-            else:
-                i['lakier_na_sucho_pomiar'] = '-'
-                i['ocena_powierzchni_bp'] = '-'
-                i['ocena_powierzchni_cnc'] = '-'
-                i['jakosc_struktury'] = '-'
-                i['czystosc'] = '-'
-                i['operator'] = '-'
-                i['czas'] = '-'
-                i['customer'] = customer
-
-        return render_template("qa_report_mec_fr.html", items=final_list_of_results, customer=customer)
-
-    elif customer == 'Mitsubishi Spain':
-        for i in final_list_of_results:
-            try:
-                query = "SELECT * FROM `mitsubishi_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-            res = query_db_first(query)
-    
-            try:
-                i['result_inspection'] = res['result']
-            except TypeError:
-                i['result_inspection'] = '-'
-
-            if i['result_inspection'] != '-':
-                if res['kontury'] == '1':
-                    i['kontury'] = 'OK'
-                else:
-                    i['kontury'] = 'NOK'
-                if res['ocena_powierzchni'] == '1':
-                    i['ocena_powierzchni'] = 'OK'
-                else:
-                    i['ocena_powierzchni'] = 'NOK'
-
-                i['polysk_ral_9005'] = res['polysk_ral_9005']
-                i['polysk_mitsu_green'] = res['polysk_mitsu_green']
-                i['kolor1'] = res['kolor1']
-                i['kolor1_wynik'] = res['kolor1_wynik']
-                i['kolor2'] = res['kolor2']
-                i['kolor2_wynik'] = res['kolor2_wynik']
-                i['operator'] = res['operator']
-                i['czas'] = res['czas']
-                i['customer'] = customer
-
-            else:
-                i['polysk_ral_9005'] = '-'
-                i['polysk_mitsu_green'] = '-'
-                i['kolor1'] = '-'
-                i['kolor1_wynik'] = '-'
-                i['kolor2'] = '-'
-                i['kolor2_wynik'] = '-'
-                i['kontury'] = '-'
-                i['ocena_powierzchni'] = '-'
-                i['result'] = '-'
-                i['operator'] = '-'
-                i['czas'] = '-'
-                i['customer'] = customer
-
- 
-        return render_template("qa_report_mit_sp.html", items=final_list_of_results, customer=customer)
-
-    elif customer == 'Mitsubishi Finland':
-        for i in final_list_of_results:
-            try:
-                query = "SELECT * FROM `mitsubishi_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-            res = query_db_first(query)
-    
-            try:
-                i['result_inspection'] = res['result']
-            except TypeError:
-                i['result_inspection'] = '-'
-
-            if i['result_inspection'] != '-':
-                if res['kontury'] == '1':
-                    i['kontury'] = 'OK'
-                else:
-                    i['kontury'] = 'NOK'
-                if res['ocena_powierzchni'] == '1':
-                    i['ocena_powierzchni'] = 'OK'
-                else:
-                    i['ocena_powierzchni'] = 'NOK'
-
-                i['polysk_ral_9005'] = res['polysk_ral_9005']
-                i['polysk_mitsu_green'] = res['polysk_mitsu_green']
-                i['kolor1'] = res['kolor1']
-                i['kolor1_wynik'] = res['kolor1_wynik']
-                i['kolor2'] = res['kolor2']
-                i['kolor2_wynik'] = res['kolor2_wynik']
-                i['operator'] = res['operator']
-                i['czas'] = res['czas']
-                i['customer'] = customer
-
-            else:
-                i['polysk_ral_9005'] = '-'
-                i['polysk_mitsu_green'] = '-'
-                i['kolor1'] = '-'
-                i['kolor1_wynik'] = '-'
-                i['kolor2'] = '-'
-                i['kolor2_wynik'] = '-'
-                i['kontury'] = '-'
-                i['ocena_powierzchni'] = '-'
-                i['result'] = '-'
-                i['operator'] = '-'
-                i['czas'] = '-'
-                i['customer'] = customer
-
-        return render_template("qa_report_mit_fin.html", items=final_list_of_results, customer=customer)
-    
-    elif customer == 'Still':
-        for i in final_list_of_results:
-            try:
-                query = "SELECT * FROM `still_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-            res = query_db_first(query)
-    
-            try:
-                i['result'] = res['result_inspection']
-            except TypeError:
-                i['result'] = '-'
-
-            if i['result'] != '-':
-                i['operator'] = res['operator']
-                i['czas'] = res['czas']
-                i['result'] = res['result_inspection']
-                if res['trail'] == '1':
-                    i['trail'] = 'TAK'
-                else:
-                    i['trail'] = 'NIE'
-              
-                if res['defect'] == None:
-                    i['defect'] = '-'
-                else:
-                    i['defect'] = res['defect']
-             
-                i['customer'] = customer
-
-            else:
-                i['operator'] = '-'
-                i['czas'] = '-'
-                i['result'] = '-'
-                i['defect'] = '-'
-                i['customer'] = customer
-        
-        products = query_db("SELECT nazwa FROM `produkty`")
-        return render_template("qa_report_still.html", items=final_list_of_results, customer=customer, products=products)
-
-    elif customer == 'Kion Polska':
-        for i in final_list_of_results:
-            try:
-                query = "SELECT * FROM `kion_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-            res = query_db_first(query)
-    
-            try:
-                i['result'] = res['result_inspection']
-            except TypeError:
-                i['result'] = '-'
-
-            if i['result'] != '-':
-                i['operator'] = res['operator']
-                i['czas'] = res['czas']
-                i['result'] = res['result_inspection']
-                if res['trail'] == '1':
-                    i['trail'] = 'TAK'
-                else:
-                    i['trail'] = 'NIE'
-              
-                if res['defect'] == None:
-                    i['defect'] = '-'
-                else:
-                    i['defect'] = res['defect']
-             
-                i['customer'] = customer
-
-            else:
-                i['operator'] = '-'
-                i['czas'] = '-'
-                i['result'] = '-'
-                i['defect'] = '-'
-                i['customer'] = customer
-        
-        products = query_db("SELECT nazwa FROM `produkty`")
-        return render_template("qa_report_kion.html", items=final_list_of_results, customer=customer, products=products)
-    
-    else:
-        return render_template("no_form.html")
 
 @app.route("/qa_report_sn", methods=['POST', 'GET'])
 def qa_report_sn():
@@ -5829,428 +5699,57 @@ def qa_report_sn():
         url = '/qa_report/' + customer
         return redirect(url)
     
-    query = "SELECT DISTINCT tab2.* FROM `lista_formowania_formy_v2` tab1 LEFT JOIN lista_formowania_v2 tab2 ON tab1.produkt_id = tab2.id WHERE tab2.item_status IN('casted', 'cooling', 'knockout', 'grinding') AND tab1.prefix ='" + prefix + "' AND tab1.model1_sn =" + str(sn) + " OR tab2.item_status IN('casted', 'cooling', 'knockout', 'grinding') AND tab1.prefix ='" + prefix + "' AND tab1.model2_sn =" + str(sn) + " OR tab2.item_status IN('casted', 'cooling', 'knockout', 'grinding') AND tab1.prefix ='" + prefix + "' AND  tab1.model3_sn =" + str(sn) + " OR tab2.item_status IN('casted', 'cooling', 'knockout', 'grinding') AND tab1.prefix ='" + prefix + "' AND tab1.model4_sn =" + str(sn) + " OR tab2.item_status IN('casted', 'cooling', 'knockout', 'grinding') AND tab1.prefix ='" + prefix + "' AND tab1.model5_sn =" + str(sn) + " OR tab2.item_status IN('casted', 'cooling', 'knockout', 'grinding') AND tab1.prefix ='" + prefix + "' AND tab1.model6_sn =" + str(sn) + " OR tab2.item_status IN('casted', 'cooling', 'knockout', 'grinding') AND tab1.prefix ='" + prefix + "' AND tab1.model7_sn =" + str(sn) + " OR tab2.item_status IN('casted','cooling', 'knockout', 'grinding') AND tab1.prefix ='" + prefix + "' AND tab1.model8_sn =" + str(sn) + " ORDER BY id DESC"
-    final_list_of_results = []
+    if customer in QA_KNOCKOUT_REPORTS:
+        items = qa_knockout_items(customer, prefix=prefix, sn=int(sn))
+        return render_qa_knockout_report(customer, items)
 
-    counterweights = query_db(query)
+    return render_template("no_form.html")
 
-    for i in counterweights:
-        list_of_counterweights = items_data(i['id'])
-
-        for i in list_of_counterweights:
-            try:
-                query = "SELECT decyzja, wada, data FROM `defects` WHERE sn=" + str(i['sn']) + " AND form_id=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-            
-            results = query_db_first(query)
-            try:
-                i['data_defectu'] = str(results['czas'])
-            except TypeError:
-                i['data_defectu'] = '-'
-
-
-            try:
-                i['decyzja'] = results['decyzja']
-            except TypeError:
-                i['decyzja'] = '-'
-
-            try:
-                i['wada'] = results['wada']
-            except TypeError:
-                i['wada'] = '-'
-
-            final_list_of_results.append(i)
-
-    if customer == 'Liebherr':
-        for i in final_list_of_results:
-            try:
-                query = "SELECT * FROM `liebherr_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-
-            res = query_db_first(query)
-
-            try:
-                i['result_inspection'] = res['result']
-            except TypeError:
-                i['result_inspection'] = '-'
-
-            if i['result_inspection'] != '-':
-
-                i['lakier_na_sucho_pomiar'] = res['lakier_na_sucho_pomiar'] 
-                i['pomiar_koloru_lab_pomiar'] = res['pomiar_koloru_lab_pomiar']
-                i['operator'] = res['operator']
-                i['czas'] = res['czas']
-                i['customer'] = customer
-                
-                if res['waga_lhe'] == None:
-                    i['waga_lhe'] = '-'
-                else:
-                    i['waga_lhe'] = res['waga_lhe']
-
-                if res['lakier_na_sucho'] == '1':
-                    i['lakier_na_sucho'] = 'OK'
-                else:
-                    i['lakier_na_sucho'] = 'NOK'
-
-                if res['struktura'] == '1':
-                    i['struktura'] = 'OK'
-                else:
-                    i['struktura'] = 'NOK'
-
-                if res['jakosc_napisow'] == '1':
-                    i['jakosc_napisow'] = 'OK'
-                else:
-                    i['jakosc_napisow'] = 'NOK'
-
-                if res['pow_pod_naklejke'] == '1':
-                    i['pow_pod_naklejke'] = 'OK'
-                else:
-                    i['pow_pod_naklejke'] = 'NOK'
-
-                if res['pomiar_koloru_lab'] == '1':
-                    i['pomiar_koloru_lab'] = 'OK'
-                else:
-                    i['pomiar_koloru_lab'] = 'NOK'
-
-            else:
-                i['lakier_na_sucho_pomiar'] = '-'
-                i['lakier_na_sucho'] = '-'
-                i['struktura'] = '-'
-                i['jakosc_napisow'] = '-'
-                i['pow_pod_naklejke'] = '-'
-                i['pomiar_koloru_lab'] = '-'
-                i['pomiar_koloru_lab_pomiar'] = '-'
-                i['operator'] = '-'
-                i['czas'] = '-'
-                i['waga_lhe'] = '-'
-                i['customer'] = customer
-
-        final_list_of_results_filtred_by_sn = filter_by_sn_and_prefix(final_list_of_results, int(sn), str(prefix))
-        return render_template("qa_report.html", items=final_list_of_results_filtred_by_sn, customer=customer)
-
-    elif customer == 'Mecalac France':
-        for i in final_list_of_results:
-            try:
-                query = "SELECT * FROM `mecalac_fr_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-
-            res = query_db_first(query)
-
-            try:
-                i['result_inspection'] = res['result']
-            except TypeError:
-                i['result_inspection'] = '-'
-
-            if i['result_inspection'] != '-':
-                i['lakier_na_sucho_pomiar'] = res['lakier_na_sucho_pomiar'] 
-                if res['ocena_powierzchni_bp'] == '1':
-                    i['ocena_powierzchni_bp'] = 'OK'
-                else:
-                    i['ocena_powierzchni_bp'] = 'NOK'
-                if res['ocena_powierzchni_cnc'] == '1':
-                    i['ocena_powierzchni_cnc'] = 'OK'
-                else:
-                    i['ocena_powierzchni_cnc'] = 'NOK'
-                if res['jakosc_struktury'] == '1':
-                    i['jakosc_struktury'] = 'OK'
-                else:
-                    i['jakosc_struktury'] = 'NOK'
-                if res['czystosc'] == '1':
-                    i['czystosc'] = 'OK'
-                else:
-                    i['czystosc'] = 'NOK'
-                i['operator'] = res['operator']
-                i['czas'] = res['czas']
-                i['customer'] = customer
-
-            else:
-                i['lakier_na_sucho_pomiar'] = '-'
-                i['ocena_powierzchni_bp'] = '-'
-                i['ocena_powierzchni_cnc'] = '-'
-                i['jakosc_struktury'] = '-'
-                i['czystosc'] = '-'
-                i['operator'] = '-'
-                i['czas'] = '-'
-                i['customer'] = customer
-
-        final_list_of_results_filtred_by_sn = filter_by_sn_and_prefix(final_list_of_results, int(sn), str(prefix))
-        return render_template("qa_report_mec_fr.html", items=final_list_of_results_filtred_by_sn, customer=customer)
-
-    elif customer == 'Mitsubishi Spain':
-        for i in final_list_of_results:
-            try:
-                query = "SELECT * FROM `mitsubishi_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-            res = query_db_first(query)
-    
-            try:
-                i['result_inspection'] = res['result']
-            except TypeError:
-                i['result_inspection'] = '-'
-
-            if i['result_inspection'] != '-':
-                if res['kontury'] == '1':
-                    i['kontury'] = 'OK'
-                else:
-                    i['kontury'] = 'NOK'
-                if res['ocena_powierzchni'] == '1':
-                    i['ocena_powierzchni'] = 'OK'
-                else:
-                    i['ocena_powierzchni'] = 'NOK'
-
-                i['polysk_ral_9005'] = res['polysk_ral_9005']
-                i['polysk_mitsu_green'] = res['polysk_mitsu_green']
-                i['kolor1'] = res['kolor1']
-                i['kolor1_wynik'] = res['kolor1_wynik']
-                i['kolor2'] = res['kolor2']
-                i['kolor2_wynik'] = res['kolor2_wynik']
-                i['operator'] = res['operator']
-                i['czas'] = res['czas']
-                i['customer'] = customer
-
-            else:
-                i['polysk_ral_9005'] = '-'
-                i['polysk_mitsu_green'] = '-'
-                i['kolor1'] = '-'
-                i['kolor1_wynik'] = '-'
-                i['kolor2'] = '-'
-                i['kolor2_wynik'] = '-'
-                i['kontury'] = '-'
-                i['ocena_powierzchni'] = '-'
-                i['result'] = '-'
-                i['operator'] = '-'
-                i['czas'] = '-'
-                i['customer'] = customer
-
-        final_list_of_results_filtred_by_sn = filter_by_sn_and_prefix(final_list_of_results, int(sn), str(prefix))
-        return render_template("qa_report_mit_sp.html", items=final_list_of_results, customer=customer)
-
-    elif customer == 'Mitsubishi Finland':
-        for i in final_list_of_results:
-            try:
-                query = "SELECT * FROM `mitsubishi_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-            res = query_db_first(query)
-    
-            try:
-                i['result_inspection'] = res['result']
-            except TypeError:
-                i['result_inspection'] = '-'
-
-            if i['result_inspection'] != '-':
-                if res['kontury'] == '1':
-                    i['kontury'] = 'OK'
-                else:
-                    i['kontury'] = 'NOK'
-                if res['ocena_powierzchni'] == '1':
-                    i['ocena_powierzchni'] = 'OK'
-                else:
-                    i['ocena_powierzchni'] = 'NOK'
-
-                i['polysk_ral_9005'] = res['polysk_ral_9005']
-                i['polysk_mitsu_green'] = res['polysk_mitsu_green']
-                i['kolor1'] = res['kolor1']
-                i['kolor1_wynik'] = res['kolor1_wynik']
-                i['kolor2'] = res['kolor2']
-                i['kolor2_wynik'] = res['kolor2_wynik']
-                i['operator'] = res['operator']
-                i['czas'] = res['czas']
-                i['customer'] = customer
-
-            else:
-                i['polysk_ral_9005'] = '-'
-                i['polysk_mitsu_green'] = '-'
-                i['kolor1'] = '-'
-                i['kolor1_wynik'] = '-'
-                i['kolor2'] = '-'
-                i['kolor2_wynik'] = '-'
-                i['kontury'] = '-'
-                i['ocena_powierzchni'] = '-'
-                i['result'] = '-'
-                i['operator'] = '-'
-                i['czas'] = '-'
-                i['customer'] = customer
-
-        final_list_of_results_filtred_by_sn = filter_by_sn_and_prefix(final_list_of_results, int(sn), str(prefix))
-        return render_template("qa_report_mit_fin.html", items=final_list_of_results_filtred_by_sn, customer=customer)
-
-    elif customer == 'Still':
-        for i in final_list_of_results:
-            try:
-                query = "SELECT * FROM `still_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-            res = query_db_first(query)
-    
-            try:
-                i['result'] = res['result_inspection']
-            except TypeError:
-                i['result'] = '-'
-
-            if i['result'] != '-':
-                i['operator'] = res['operator']
-                i['czas'] = res['czas']
-                i['result'] = res['result_inspection']
-                if res['trail'] == '1':
-                    i['trail'] = 'TAK'
-                else:
-                    i['trail'] = 'NIE'
-              
-                if res['defect'] == None:
-                    i['defect'] = '-'
-                else:
-                    i['trail'] = res['defect']
-             
-                i['customer'] = customer
-
-            else:
-                i['operator'] = '-'
-                i['czas'] = '-'
-                i['result'] = '-'
-                i['defect'] = '-'
-                i['customer'] = customer
-        
-        final_list_of_results_filtred_by_sn = filter_by_sn_and_prefix(final_list_of_results, int(sn), str(prefix))
-        return render_template("qa_report_still.html", items=final_list_of_results_filtred_by_sn, customer=customer)
-
-    elif customer == 'Kion Polska':
-        for i in final_list_of_results:
-            try:
-                query = "SELECT * FROM `kion_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-            res = query_db_first(query)
-    
-            try:
-                i['result'] = res['result_inspection']
-            except TypeError:
-                i['result'] = '-'
-
-            if i['result'] != '-':
-                i['operator'] = res['operator']
-                i['czas'] = res['czas']
-                i['result'] = res['result_inspection']
-                if res['trail'] == '1':
-                    i['trail'] = 'TAK'
-                else:
-                    i['trail'] = 'NIE'
-              
-                if res['defect'] == None:
-                    i['defect'] = '-'
-                else:
-                    i['trail'] = res['defect']
-             
-                i['customer'] = customer
-
-            else:
-                i['operator'] = '-'
-                i['czas'] = '-'
-                i['result'] = '-'
-                i['defect'] = '-'
-                i['customer'] = customer
-        
-        final_list_of_results_filtred_by_sn = filter_by_sn_and_prefix(final_list_of_results, int(sn), str(prefix))
-        return render_template("qa_report_kion.html", items=final_list_of_results_filtred_by_sn, customer=customer)
-    
-    else:
-        return render_template("no_form.html")
 
 @app.route("/mark_kion_polska_as_qa_ok", methods=["POST"])
 def mark_kion_polska_as_qa_ok():
-    data = request.get_json()
-    operator = session['user']
-
-    for i in data:
-        ids = i['id']
-        prefix, sn = str(i['SerialNo']).split('-')
-        product = i['Product']
-        customer = i['Customer']
-        trail = i['Trail']
-        if trail == 'Tak':
-            trail = 1
-        else:
-            trail = 0
-
-        query = "SELECT * FROM `kion_inspection` WHERE prefix='" + prefix + "' AND sn=" + sn + " AND ids=" + str(ids) + "  AND result_inspection in ('0', '1')"
-        result = query_db(query)
-        if len(result) > 0:
-            print('skiped', prefix, '-', sn, 'from marking as qa_ok')
-            continue
-
-        query = "INSERT INTO `kion_inspection` (`ids`, `sn`, `prefix`, `customer`, `product`, `result_inspection`, `trail`, `operator`) VALUES (" + str(ids) + "," + str(sn) + ",'" + prefix + "','" + customer + "','" + product + "','1','" + str(trail)  + "','" + operator + "');"
-        query_update(query)
-        history_qa(ids, sn, prefix, 'qa_ok', operator)
-
+    save_bulk_qa_results('Kion Polska', request.get_json(), 1, session['user'])
     return jsonify({"status": "ok"})
+
 
 @app.route("/mark_kion_polska_as_qa_nok", methods=["POST"])
 def mark_kion_polska_as_qa_nok():
-    data = json.loads(request.form.get("rows_data"))
+    rows = json.loads(request.form.get("rows_data"))
     defect_type = request.form.get("defect_type")
-    operator = session['user']
-    inne = request.form.get("defect_other")
+    defect = request.form.get("defect_other") if defect_type == 'inne' else defect_type
+    save_bulk_qa_results('Kion Polska', rows, 0, session['user'], defect)
+    return redirect_to_previous('quality')
 
-    if defect_type == 'inne':
-        defect = inne
-    else:
-        defect = defect_type
 
-    for i in data:
-        ids = i['id']
-        prefix, sn = str(i['SerialNo']).split('-')
-        product = i['Product']
-        customer = i['Customer']
-        trail = i['Trail']
-        if trail == 'Tak':
-            trail = 1
-        else:
-            trail = 0
-
-        #query = "SELECT * FROM `still_inspection` WHERE `prefix`='" + prefix + "' AND sn=" + sn + " AND result_inspection in ('0', '1')"
-        query = "SELECT * FROM `kion_inspection` WHERE `prefix`='" + prefix + "' AND sn=" + sn + " AND ids=" + str(ids) + "  AND result_inspection in ('0', '1')"
-
-        result = query_db(query)
-        if len(result) > 0:
-            print('skiped', prefix, '-', sn, 'from marking as qa_nok')
+def save_bulk_qa_results(customer, rows, result, operator, defect=None):
+    inspection_table = QA_KNOCKOUT_REPORTS[customer][1]
+    production_stage = 'qa_ok' if result else 'qa_nok'
+    for row in rows:
+        ids = row['id']
+        prefix, sn = str(row['SerialNo']).split('-')
+        existing = query_db(f"""
+            SELECT 1 FROM {inspection_table}
+            WHERE ids = %s AND sn = %s AND prefix = %s AND result_inspection IN ('0', '1')
+            LIMIT 1
+        """, (ids, sn, prefix))
+        if existing:
             continue
 
-        query = "INSERT INTO `kion_inspection` (`ids`, `sn`, `prefix`, `customer`, `product`, `result_inspection`, `defect`, `trail`, `operator`) VALUES (" + str(ids) + "," + str(sn) + ",'" + prefix + "','" + customer + "','" + product + "','0', '" + defect + "', '" + str(trail)  + "','" + operator + "');"
-        query_update(query)
-        history_qa(ids, sn, prefix, 'qa_nok', operator)
+        query = f"""
+            INSERT INTO {inspection_table} (
+                ids, sn, prefix, customer, product, result_inspection, defect, trail, operator
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """
+        params = (
+            ids, sn, prefix, customer, row['Product'], result,
+            defect, int(row['Trail'] == 'Tak'), operator,
+        )
+        save_qa_inspection(query, params, (ids, sn, prefix, production_stage, operator))
 
-    return redirect_to_previous('quality')
 
 @app.route("/mark_still_as_qa_ok", methods=["POST"])
 def mark_still_as_qa_ok():
-    data = request.get_json()
-    operator = session['user']
-
-    for i in data:
-        ids = i['id']
-        prefix, sn = str(i['SerialNo']).split('-')
-        product = i['Product']
-        customer = i['Customer']
-        trail = i['Trail']
-        if trail == 'Tak':
-            trail = 1
-        else:
-            trail = 0
-
-        query = "SELECT * FROM `still_inspection` WHERE prefix='" + prefix + "' AND sn=" + sn + " AND ids=" + str(ids) + "  AND result_inspection in ('0', '1')"
-        result = query_db(query)
-        if len(result) > 0:
-            print('skiped', prefix, '-', sn, 'from marking as qa_ok')
-            continue
-
-        query = "INSERT INTO `still_inspection` (`ids`, `sn`, `prefix`, `customer`, `product`, `result_inspection`, `trail`, `operator`) VALUES (" + str(ids) + "," + str(sn) + ",'" + prefix + "','" + customer + "','" + product + "','1','" + str(trail)  + "','" + operator + "');"
-        query_update(query)
-        history_qa(ids, sn, prefix, 'qa_ok', operator)
-
+    save_bulk_qa_results('Still', request.get_json(), 1, session['user'])
     return jsonify({"status": "ok"})
 
 
@@ -6284,40 +5783,12 @@ def mark_still_as_qa_can():
 
 @app.route("/mark_still_as_qa_nok", methods=["POST"])
 def mark_still_as_qa_nok():
-    data = json.loads(request.form.get("rows_data"))
+    rows = json.loads(request.form.get("rows_data"))
     defect_type = request.form.get("defect_type")
-    operator = session['user']
-    inne = request.form.get("defect_other")
-
-    if defect_type == 'inne':
-        defect = inne
-    else:
-        defect = defect_type
-
-    for i in data:
-        ids = i['id']
-        prefix, sn = str(i['SerialNo']).split('-')
-        product = i['Product']
-        customer = i['Customer']
-        trail = i['Trail']
-        if trail == 'Tak':
-            trail = 1
-        else:
-            trail = 0
-
-        #query = "SELECT * FROM `still_inspection` WHERE `prefix`='" + prefix + "' AND sn=" + sn + " AND result_inspection in ('0', '1')"
-        query = "SELECT * FROM `still_inspection` WHERE `prefix`='" + prefix + "' AND sn=" + sn + " AND ids=" + str(ids) + "  AND result_inspection in ('0', '1')"
-
-        result = query_db(query)
-        if len(result) > 0:
-            print('skiped', prefix, '-', sn, 'from marking as qa_nok')
-            continue
-
-        query = "INSERT INTO `still_inspection` (`ids`, `sn`, `prefix`, `customer`, `product`, `result_inspection`, `defect`, `trail`, `operator`) VALUES (" + str(ids) + "," + str(sn) + ",'" + prefix + "','" + customer + "','" + product + "','0', '" + defect + "', '" + str(trail)  + "','" + operator + "');"
-        query_update(query)
-        history_qa(ids, sn, prefix, 'qa_nok', operator)
-
+    defect = request.form.get("defect_other") if defect_type == 'inne' else defect_type
+    save_bulk_qa_results('Still', rows, 0, session['user'], defect)
     return redirect_to_previous('quality')
+
 
 @app.route("/raport_foundry/<arg>", methods=['POST', 'GET'])
 def raport_foundry(arg):
@@ -7351,6 +6822,20 @@ def defects_item(id):
                                thread_repair_decisions=THREAD_REPAIR_DECISIONS,
                                thread_repair_unit_cost=str(THREAD_REPAIR_UNIT_COST))
     
+def save_qa_inspection(query, params, history_params):
+    connection = mysql.connection
+    cursor = connection.cursor()
+    try:
+        cursor.execute(query, params)
+        history_qa(*history_params, cursor=cursor)
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+
+
 @app.route("/add_inspection_liebherr", methods=['POST'])
 def add_inspection_liebherr():
     if not g.user:
@@ -7405,24 +6890,20 @@ def add_inspection_liebherr():
         prefix = prefix.replace("'", "")
         sn = str(request.form['sn'])
         sn = sn.replace("'", "")
-        polysk_ral = str(request.form['polysk_ral_9005'])
-        if len(polysk_ral) == 0:
-            polysk_ral = 'NULL'
-
+        polysk_ral = request.form['polysk_ral_9005'] or None
         operator = session['user']
+        total_inspection_result = int(all((d1, d2, d3, d4, d5, d6)))
+        production_stage = 'qa_ok' if total_inspection_result else 'qa_nok'
 
-        total_inspection_sum = int(d1) + int(d2) + int(d3) + int(d4) + int(d5) + int(d6)
-
-        if total_inspection_sum == 6:
-            total_inspection_result = 1
-            history_qa(ids, sn, prefix, 'qa_ok', operator)
-        else:
-            total_inspection_result = 0
-            history_qa(ids, sn, prefix, 'qa_nok', operator)
-
-        query = "INSERT INTO liebherr_inspection(ids, prefix, sn, lakier_na_sucho_pomiar, lakier_na_sucho, struktura, jakosc_napisow, pow_pod_naklejke, pomiar_koloru_lab, pomiar_koloru_lab_pomiar, waga_lhe, polysk_ral_9005, result, operator) VALUES (" + str(ids) + ",'" + str(prefix) + "'," + str(sn) + ",'" + str(w1) + "','" + str(d1) + "','" + str(d2) + "','" + str(d3) + "','" + str(d4) +  "','" + str(d5) +  "','" + str(w2) + "'," + str(w3) + "," + str(polysk_ral) + ",'" + str(total_inspection_result) +  "','" + operator + "')"
-        print(query)
-        query_update(query)
+        query = """
+            INSERT INTO liebherr_inspection (
+                ids, prefix, sn, lakier_na_sucho_pomiar, lakier_na_sucho,
+                struktura, jakosc_napisow, pow_pod_naklejke, pomiar_koloru_lab,
+                pomiar_koloru_lab_pomiar, waga_lhe, polysk_ral_9005, result, operator
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """
+        params = (ids, prefix, sn, w1, d1, d2, d3, d4, d5, w2, w3, polysk_ral, total_inspection_result, operator)
+        save_qa_inspection(query, params, (ids, sn, prefix, production_stage, operator))
         return redirect('/qa_report/Liebherr')
 
 @app.route("/add_inspection_mecalac_fr", methods=['POST'])
@@ -7454,30 +6935,21 @@ def add_inspection_mecalac_fr():
         else:
             czystosc = 0
 
-        total_inspection_sum = porowatosc + numery + struktura + czystosc
-        if total_inspection_sum == 4:
-            result = 1
-        else:
-            result = 0
-       
-        ids = str(request.form['ids'])
-        ids = ids.replace("'", "")
-        prefix = str(request.form['prefix'])
-        prefix = prefix.replace("'", "")
-        sn = str(request.form['sn'])
-        sn = sn.replace("'", "")
+        result = int(all((porowatosc, numery, struktura, czystosc)))
+        production_stage = 'qa_ok' if result else 'qa_nok'
+        ids = request.form['ids'].replace("'", "")
+        prefix = request.form['prefix'].replace("'", "")
+        sn = request.form['sn'].replace("'", "")
         operator = session['user']
 
-        if total_inspection_sum == 4:
-            result = 1
-            history_qa(ids, sn, prefix, 'qa_ok', operator)
-        else:
-            result = 0
-            history_qa(ids, sn, prefix, 'qa_nok', operator)
-
-        query = "INSERT INTO mecalac_fr_inspection(ids, prefix, sn, lakier_na_sucho_pomiar, ocena_powierzchni_bp, ocena_powierzchni_cnc, jakosc_struktury, czystosc, result, operator) VALUES (" + str(ids) + ",'" + str(prefix) + "'," + str(sn) + ",'" + str(lakier_na_sucho) + "','" + str(porowatosc) + "','" + str(numery) + "','" + str(struktura) + "','" + str(czystosc) +  "','" + str(result) + "','" + operator + "')"
-        query_update(query)
-
+        query = """
+            INSERT INTO mecalac_fr_inspection (
+                ids, prefix, sn, lakier_na_sucho_pomiar, ocena_powierzchni_bp,
+                ocena_powierzchni_cnc, jakosc_struktury, czystosc, result, operator
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """
+        params = (ids, prefix, sn, lakier_na_sucho, porowatosc, numery, struktura, czystosc, result, operator)
+        save_qa_inspection(query, params, (ids, sn, prefix, production_stage, operator))
         return redirect('/qa_report/Mecalac France')
 
 
@@ -7496,12 +6968,12 @@ def add_inspection_mitsubishi():
         wynik_polysk_ral = str(request.form['wynik_polysk_ral'])
         wynik_polysk_ral = wynik_polysk_ral.replace("'", "")
         if len(wynik_polysk_ral) == 0:
-            wynik_polysk_ral = 'Null'
+            wynik_polysk_ral = None
 
         wynik_polysk_gre = str(request.form['wynik_polysk_gre'])
         wynik_polysk_gre = wynik_polysk_gre.replace("'", "")
         if len(wynik_polysk_gre) == 0:
-            wynik_polysk_gre = 'Null'
+            wynik_polysk_gre = None
 
         kolor1 = str(request.form['kolor1'])
         kolor1 = kolor1.replace("'", "")
@@ -7517,13 +6989,13 @@ def add_inspection_mitsubishi():
         kolor1_wynik = kolor1_wynik.replace("'", "")
         kolor1_wynik = kolor1_wynik.replace(",", ".")
         if len(kolor1_wynik) == 0:
-            kolor1_wynik = 'Null'
+            kolor1_wynik = None
 
         kolor2_wynik = str(request.form['kolor2_wynik'])
         kolor2_wynik = kolor2_wynik.replace("'", "")
         kolor2_wynik = kolor2_wynik.replace(",", ".")
         if len(kolor2_wynik) == 0:
-            kolor2_wynik = 'Null'
+            kolor2_wynik = None
 
         wynik_kontury = str(request.form['wynik_kontury'])
         if wynik_kontury == 'OK':
@@ -7537,27 +7009,22 @@ def add_inspection_mitsubishi():
         else:
             wynik_ocena_pow = 0
 
-        total_inspection_sum = wynik_ocena_pow + wynik_kontury
-        if total_inspection_sum == 2:
-            result = 1
-            history_qa(ids, sn, prefix, 'qa_ok', operator)
-        else:
-            result = 0
-            history_qa(ids, sn, prefix, 'qa_nok', operator)
+        result = int(all((wynik_kontury, wynik_ocena_pow)))
+        production_stage = 'qa_ok' if result else 'qa_nok'
 
-        # print(wynik_polysk_ral)
-        # print(wynik_polysk_gre)
-        # print(kolor1)
-        # print(kolor2)
-        # print(kolor1_wynik)
-        # print(kolor2_wynik)
-        # print(wynik_kontury)
-        # print(wynik_ocena_pow)
-        # print(result)
-
-        query = "INSERT INTO mitsubishi_inspection(ids, prefix, sn, customer, polysk_ral_9005, polysk_mitsu_green, kolor1, kolor1_wynik, kolor2, kolor2_wynik, kontury, ocena_powierzchni, result, operator) VALUES (" + str(ids) + ",'" + str(prefix) + "','" + str(sn) + "','" + str(klient) + "'," + str(wynik_polysk_ral) + "," + str(wynik_polysk_gre) + ",'" + str(kolor1) + "'," + str(kolor1_wynik) + ",'" + str(kolor2) +  "'," + str(kolor2_wynik) + ",'" + str(wynik_kontury) + "','" + str(wynik_ocena_pow) + "','" + str(result) + "','" + operator + "')"
-
-        query_update(query)
+        query = """
+            INSERT INTO mitsubishi_inspection (
+                ids, prefix, sn, customer, polysk_ral_9005, polysk_mitsu_green,
+                kolor1, kolor1_wynik, kolor2, kolor2_wynik, kontury,
+                ocena_powierzchni, result, operator
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """
+        params = (
+            ids, prefix, sn, klient, wynik_polysk_ral, wynik_polysk_gre,
+            kolor1, kolor1_wynik, kolor2, kolor2_wynik, wynik_kontury,
+            wynik_ocena_pow, result, operator,
+        )
+        save_qa_inspection(query, params, (ids, sn, prefix, production_stage, operator))
         link = '/qa_report/' + klient
         return redirect(link)
 

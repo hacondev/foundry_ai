@@ -1,0 +1,117 @@
+<style>
+  .qa-report-loading:not([hidden]) {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    display: grid;
+    place-items: center;
+    background: rgba(33, 37, 41, .55);
+  }
+
+  .qa-report-loading-message {
+    display: grid;
+    justify-items: center;
+    gap: .5rem;
+    padding: 1.25rem 1.75rem;
+    border-radius: .5rem;
+    background: #fff;
+    color: #212529;
+    text-align: center;
+  }
+
+  .qa-report-loading-gear {
+    font-size: 2.5rem;
+    line-height: 1;
+    animation: qa-report-loading-spin 1.2s linear infinite;
+  }
+
+  @keyframes qa-report-loading-spin {
+    to { transform: rotate(360deg); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .qa-report-loading-gear { animation: none; }
+  }
+</style>
+
+<div id="qa-report-loading" class="qa-report-loading" role="status" hidden>
+  <div class="qa-report-loading-message">
+    <span class="qa-report-loading-gear" aria-hidden="true">&#9881;&#65038;</span>
+    <span id="qa-report-loading-message"></span>
+  </div>
+</div>
+
+<script>
+  (() => {
+    const overlay = document.getElementById('qa-report-loading');
+    const message = document.getElementById('qa-report-loading-message');
+    const reportCustomers = {
+      '/qa_report/Liebherr': 'Liebherr',
+      '/qa_report/Mecalac%20France': 'Mecalac France',
+      '/qa_report/Mecalac%20Germany': 'Mecalac Germany',
+      '/qa_report/Mitsubishi%20Spain': 'Mitsubishi Spain',
+      '/qa_report/Mitsubishi%20Finland': 'Mitsubishi Finland',
+      '/qa_report/Still': 'Still',
+      '/qa_report/Kion%20Polska': 'Kion Polska'
+    };
+    const inspectionCustomers = {
+      '/add_inspection_liebherr': 'Liebherr',
+      '/add_inspection_mecalac_fr': 'Mecalac France'
+    };
+    let navigating = false;
+
+    function localPath(url) {
+      const destination = new URL(url, document.baseURI);
+      return destination.origin === window.location.origin ? destination.pathname : '';
+    }
+
+    function show(customer) {
+      message.textContent = 'Wczytywanie raportu ' + customer + '…';
+      overlay.hidden = false;
+    }
+
+    function showForNavigation(customer) {
+      navigating = true;
+      show(customer);
+    }
+
+    {% if show_qa_report_loading | default(false) %}
+    show({{ customer | tojson }});
+    {% endif %}
+
+    document.addEventListener('click', (event) => {
+      if (event.defaultPrevented || event.button !== 0 ||
+          event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+
+      const link = event.target.closest('a[href]');
+      if (!link || (link.target && link.target !== '_self') || link.hasAttribute('download')) return;
+      const customer = reportCustomers[localPath(link.href)];
+      if (customer && (!link.hash || link.href.split('#')[0] !== window.location.href.split('#')[0])) {
+        showForNavigation(customer);
+      }
+    });
+
+    document.addEventListener('submit', (event) => {
+      const form = event.target;
+      const submitter = event.submitter;
+      const target = submitter?.getAttribute('formtarget') || form.target;
+      if (event.defaultPrevented || (target && target !== '_self')) return;
+
+      const path = localPath(submitter?.getAttribute('formaction') || form.action);
+      const customer = reportCustomers[path] || inspectionCustomers[path];
+      if (customer) {
+        showForNavigation(customer);
+      } else if (path === '/qa_report_sn') {
+        const searchedCustomer = form.elements.namedItem('customer')?.value;
+        if (Object.values(reportCustomers).includes(searchedCustomer)) showForNavigation(searchedCustomer);
+      }
+    });
+
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted || !navigating) {
+        navigating = false;
+        overlay.hidden = true;
+      }
+    });
+  })();
+</script>

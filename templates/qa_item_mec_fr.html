@@ -40,6 +40,7 @@
 </head>
 
 <body>
+  {% include "_qa_report_loading.html" %}
 
 
   <nav class="navbar navbar-dark sticky-top bg-dark flex-md-nowrap p-0 shadow">
@@ -177,7 +178,7 @@
         <input type="hidden" id="ids" name="ids" value="{{ ids }}">
         <input type="hidden" id="sn" name="sn" value="{{ sn }}">
         <input type="hidden" id="prefix" name="prefix" value="{{ prefix }}">
-        <a href="#" onclick="window.history.back()" class="btn btn-primary btn-lg" role="button" aria-pressed="true">Powrót</a>
+        <a href="{{ url_for('qa_report', customer='Mecalac France') }}" class="btn btn-primary btn-lg">Powrót</a>
         <button type="submit" class="btn btn-success btn-lg">Prześlij wyniki inspekcji</button>
       </div>
     </form>
