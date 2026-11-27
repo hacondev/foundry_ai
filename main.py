@@ -5721,9 +5721,37 @@ def mark_kion_polska_as_qa_nok():
     return redirect_to_previous('quality')
 
 
+@app.route("/mark_kion_polska_as_qa_can", methods=["POST"])
+def mark_kion_polska_as_qa_can():
+    rows = request.get_json()
+    operator = session['user']
+    connection = mysql.connection
+    cursor = connection.cursor()
+    try:
+        for row in rows:
+            ids = row['id']
+            prefix, sn = str(row['SerialNo']).split('-')
+            cursor.execute("""
+                DELETE FROM kion_inspection
+                WHERE ids = %s AND sn = %s AND prefix = %s
+                  AND result_inspection IN ('0', '1')
+            """, (ids, sn, prefix))
+            if cursor.rowcount:
+                history_qa(ids, sn, prefix, 'qa_canceled', operator, cursor=cursor)
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+    return jsonify({"status": "ok"})
+
+
 def save_bulk_qa_results(customer, rows, result, operator, defect=None):
     inspection_table = QA_KNOCKOUT_REPORTS[customer][1]
     production_stage = 'qa_ok' if result else 'qa_nok'
+    # MariaDB interprets integers as ENUM indexes, so bind the labels as strings.
+    inspection_result = '1' if result else '0'
     for row in rows:
         ids = row['id']
         prefix, sn = str(row['SerialNo']).split('-')
@@ -5741,8 +5769,8 @@ def save_bulk_qa_results(customer, rows, result, operator, defect=None):
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
         params = (
-            ids, sn, prefix, customer, row['Product'], result,
-            defect, int(row['Trail'] == 'Tak'), operator,
+            ids, sn, prefix, customer, row['Product'], inspection_result,
+            defect, '1' if row['Trail'] == 'Tak' else '0', operator,
         )
         save_qa_inspection(query, params, (ids, sn, prefix, production_stage, operator))
 
@@ -6844,36 +6872,11 @@ def add_inspection_liebherr():
     else:
         w1 = str(request.form['w1-liebherr'])
         w1 = w1.replace("'", "")
-        d1 = str(request.form['d1-liebherr'])
-        if d1 == 'OK':
-            d1 = 1
-        else:
-            d1 = 0
-        d2 = str(request.form['d2-liebherr'])
-        if d2 == 'OK':
-            d2 = 1
-        else:
-            d2 = 0
-        d3 = str(request.form['d3-liebherr'])
-        if d3 == 'OK':
-            d3 = 1
-        else:
-            d3 = 0
-        d4 = str(request.form['d4-liebherr'])
-        if d4 == 'OK':
-            d4 = 1
-        else:
-            d4 = 0
-        d5 = str(request.form['d5-liebherr'])
-        if d5 == 'OK':
-            d5 = 1
-        else:
-            d5 = 0
-        d6 = str(request.form['d6-liebherr'])
-        if d6 == 'OK':
-            d6 = 1
-        else:
-            d6 = 0
+        # MariaDB interprets integers as ENUM indexes, so bind the labels as strings.
+        d1, d2, d3, d4, d5, d6 = (
+            '1' if request.form[f'd{number}-liebherr'] == 'OK' else '0'
+            for number in range(1, 7)
+        )
 
         w2 = str(request.form['w2-liebherr'])
         w2 = w2.replace("'", "")
@@ -6892,8 +6895,9 @@ def add_inspection_liebherr():
         sn = sn.replace("'", "")
         polysk_ral = request.form['polysk_ral_9005'] or None
         operator = session['user']
-        total_inspection_result = int(all((d1, d2, d3, d4, d5, d6)))
-        production_stage = 'qa_ok' if total_inspection_result else 'qa_nok'
+        inspection_ok = '0' not in (d1, d2, d3, d4, d5, d6)
+        total_inspection_result = '1' if inspection_ok else '0'
+        production_stage = 'qa_ok' if inspection_ok else 'qa_nok'
 
         query = """
             INSERT INTO liebherr_inspection (
@@ -6914,29 +6918,14 @@ def add_inspection_mecalac_fr():
     else:
         lakier_na_sucho = str(request.form['lakier_na_sucho'])
 
-        porowatosc = str(request.form['porowatosc'])
-        if porowatosc == 'OK':
-            porowatosc = 1
-        else:
-            porowatosc = 0
-        numery = str(request.form['numery'])
-        if numery == 'OK':
-            numery = 1
-        else:
-            numery = 0
-        struktura = str(request.form['struktura'])
-        if struktura == 'OK':
-            struktura = 1
-        else:
-            struktura = 0
-        czystosc = str(request.form['czystosc'])
-        if czystosc == 'OK':
-            czystosc = 1
-        else:
-            czystosc = 0
-
-        result = int(all((porowatosc, numery, struktura, czystosc)))
-        production_stage = 'qa_ok' if result else 'qa_nok'
+        # MariaDB interprets integers as ENUM indexes, so bind the labels as strings.
+        porowatosc, numery, struktura, czystosc = (
+            '1' if request.form[field] == 'OK' else '0'
+            for field in ('porowatosc', 'numery', 'struktura', 'czystosc')
+        )
+        inspection_ok = '0' not in (porowatosc, numery, struktura, czystosc)
+        result = '1' if inspection_ok else '0'
+        production_stage = 'qa_ok' if inspection_ok else 'qa_nok'
         ids = request.form['ids'].replace("'", "")
         prefix = request.form['prefix'].replace("'", "")
         sn = request.form['sn'].replace("'", "")
@@ -6997,20 +6986,12 @@ def add_inspection_mitsubishi():
         if len(kolor2_wynik) == 0:
             kolor2_wynik = None
 
-        wynik_kontury = str(request.form['wynik_kontury'])
-        if wynik_kontury == 'OK':
-            wynik_kontury = 1
-        else:
-            wynik_kontury = 0
-
-        wynik_ocena_pow = str(request.form['wynik_ocena_pow'])
-        if wynik_ocena_pow == 'OK':
-            wynik_ocena_pow = 1
-        else:
-            wynik_ocena_pow = 0
-
-        result = int(all((wynik_kontury, wynik_ocena_pow)))
-        production_stage = 'qa_ok' if result else 'qa_nok'
+        # MariaDB interprets integers as ENUM indexes, so bind the labels as strings.
+        wynik_kontury = '1' if request.form['wynik_kontury'] == 'OK' else '0'
+        wynik_ocena_pow = '1' if request.form['wynik_ocena_pow'] == 'OK' else '0'
+        inspection_ok = wynik_kontury == wynik_ocena_pow == '1'
+        result = '1' if inspection_ok else '0'
+        production_stage = 'qa_ok' if inspection_ok else 'qa_nok'
 
         query = """
             INSERT INTO mitsubishi_inspection (
@@ -7025,8 +7006,7 @@ def add_inspection_mitsubishi():
             wynik_ocena_pow, result, operator,
         )
         save_qa_inspection(query, params, (ids, sn, prefix, production_stage, operator))
-        link = '/qa_report/' + klient
-        return redirect(link)
+        return redirect(url_for('qa_report', customer=klient))
 
 @app.route("/qa_item/<id>", methods=['POST', 'GET'])
 def qa_item(id):

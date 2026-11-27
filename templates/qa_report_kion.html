@@ -785,11 +785,13 @@ $('#submitSelected-can').on('click', function (e) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   })
-  .then(() => {
-    // 🔄 wymuszone przeładowanie
+  .then(response => {
+    if (!response.ok) {
+      throw new Error(response.statusText);
+    }
     window.location.reload();
   })
-  .catch(err => console.error(err));
+  .catch(() => alert('Nie udało się anulować wyników inspekcji.'));
 });
 </script>
 
