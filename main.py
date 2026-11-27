@@ -25,21 +25,21 @@ import ipaddress
 ####################################### Konfiguracja ##################################################
 #######################################################################################################
 
-# app = Flask(__name__)
-# app.config['MYSQL_HOST'] = '192.168.1.47'
-# app.config['MYSQL_PORT'] = '3307'
-# app.config['MYSQL_USER'] = 'plc'
-# app.config['MYSQL_PASSWORD'] = 'evJ2!5F6b@f'
-# app.config['MYSQL_DATABASE'] = 'tower_test'
-# app.secret_key = 'password74320'
-
 app = Flask(__name__)
-app.config['MYSQL_HOST'] = '192.168.1.107'
-app.config['MYSQL_PORT'] = '3306'
+app.config['MYSQL_HOST'] = '192.168.1.47'
+app.config['MYSQL_PORT'] = '3307'
 app.config['MYSQL_USER'] = 'plc'
 app.config['MYSQL_PASSWORD'] = 'evJ2!5F6b@f'
-app.config['MYSQL_DATABASE'] = 'tower'
+app.config['MYSQL_DATABASE'] = 'tower_test'
 app.secret_key = 'password74320'
+
+# app = Flask(__name__)
+# app.config['MYSQL_HOST'] = '192.168.1.107'
+# app.config['MYSQL_PORT'] = '3306'
+# app.config['MYSQL_USER'] = 'plc'
+# app.config['MYSQL_PASSWORD'] = 'evJ2!5F6b@f'
+# app.config['MYSQL_DATABASE'] = 'tower'
+# app.secret_key = 'password74320'
 
 # Upload pliku
 UPLOAD_FOLDER = 'uploads'
@@ -445,14 +445,18 @@ def history(produkt_id, production_stage, operator):
     query_update(query)
     return True
 
-def history_qa(produkt_id, sn, prefix, production_stage, operator, *, cursor=None):
+def history_qa(produkt_id, sn, prefix, production_stage, operator, *, cursor=None, czas=None):
     if len(prefix) == 0:
         prefix = 'XX'
     if len(sn) == 0:
         prefix = '0'
-    query = """INSERT INTO lista_formowania_historia_v2
-        (produkt_id, sn, prefix, production_stage, operator) VALUES (%s, %s, %s, %s, %s)"""
+    columns = 'produkt_id, sn, prefix, production_stage, operator'
     params = (produkt_id, sn, prefix, production_stage, operator)
+    if czas is not None:
+        columns += ', czas'
+        params += (czas,)
+    placeholders = ', '.join(['%s'] * len(params))
+    query = f'INSERT INTO lista_formowania_historia_v2 ({columns}) VALUES ({placeholders})'
     if cursor is None:
         query_update_null_in_sql(query, params)
     else:
@@ -5979,20 +5983,9 @@ def edit_grinding_item_dg(id):
         flash(f'Login required.')
         return redirect(url_for('login'))
     else:
-        item_id = str(request.form['item_id'])
-        item_prefix = str(request.form['item_prefix'])
-        item_sn = str(request.form['item_sn'])
-        operator = str(request.form['grinding_operator'])
-
-        new_grinding_datetime = request.form.get("new_grinding_datetime")
-        new_grinding_datetime_obj = datetime.datetime.strptime(new_grinding_datetime, "%Y-%m-%dT%H:%M")
-        new_grinding_datetime_sql = new_grinding_datetime_obj.strftime("%Y-%m-%d %H:%M:%S")
-        
-        sql = """UPDATE grinding SET operator=%s, czas=%s
-                 WHERE id=%s AND prefix=%s AND sn=%s AND item_id=%s"""
-        query_update_null_in_sql(sql, (operator, new_grinding_datetime_sql, id,
-                                       item_prefix, item_sn, item_id))
-        history_qa(item_id, item_sn, item_prefix, 'grinding-done-edited', operator)
+        mode, serial = save_grinding_edit(id)
+        if mode in ('3', '4'):
+            return redirect(url_for('grinding_rework', q=serial))
         return redirect(url_for("grinding_done"))
 
 @app.route("/edit_grinding_item_rew/<id>", methods=['POST'])
@@ -6001,22 +5994,62 @@ def edit_grinding_item_rew(id):
         flash(f'Login required.')
         return redirect(url_for('login'))
     else:
-        item_id = str(request.form['item_id'])
-        item_prefix = str(request.form['item_prefix'])
-        item_sn = str(request.form['item_sn'])
-        operator = str(request.form['grinding_operator'])
-
-        new_grinding_datetime = request.form.get("new_grinding_datetime")
-        new_grinding_datetime_obj = datetime.datetime.strptime(new_grinding_datetime, "%Y-%m-%dT%H:%M")
-        new_grinding_datetime_sql = new_grinding_datetime_obj.strftime("%Y-%m-%d %H:%M:%S")
-        
-        sql = """UPDATE grinding SET operator=%s, czas=%s
-                 WHERE id=%s AND prefix=%s AND sn=%s AND item_id=%s"""
-        
-        query_update_null_in_sql(sql, (operator, new_grinding_datetime_sql, id,
-                                       item_prefix, item_sn, item_id))
-        history_qa(item_id, item_sn, item_prefix, 'grinding-rework-edited', operator)
+        mode, serial = save_grinding_edit(id)
+        if mode in ('0', '1', '2'):
+            return redirect(url_for('grinding_done', q=serial))
         return redirect(url_for("grinding_rework"))
+
+def save_grinding_edit(id):
+    item_id = request.form['item_id']
+    prefix = request.form['item_prefix']
+    sn = request.form['item_sn']
+    operator = request.form['grinding_operator']
+    mode = request.form.get('grinding_mode')
+    if mode is not None and mode not in ('0', '1', '2', '3', '4'):
+        abort(400, description='Nieprawidłowy sposób szlifowania.')
+
+    new_time = request.form.get('new_grinding_datetime', '')
+    date_format = '%Y-%m-%dT%H:%M:%S' if len(new_time) == 19 else '%Y-%m-%dT%H:%M'
+    try:
+        new_time = datetime.datetime.strptime(new_time, date_format).strftime('%Y-%m-%d %H:%M:%S')
+    except ValueError:
+        abort(400, description='Nieprawidłowa data szlifowania.')
+
+    connection = mysql.connection
+    cursor = connection.cursor()
+    try:
+        connection.start_transaction()
+        casting = (item_id, prefix, sn)
+        cursor.execute(
+            """SELECT id FROM grinding
+               WHERE item_id=%s AND prefix=%s AND sn=%s AND id=%s FOR UPDATE""",
+            (*casting, id),
+        )
+        if cursor.fetchone() is None:
+            abort(404, description='Nie znaleziono wpisu szlifowania.')
+
+        cursor.execute(
+            'UPDATE grinding SET operator=%s, czas=%s, mode=COALESCE(%s, mode) WHERE id=%s',
+            (operator, new_time, mode, id),
+        )
+        cursor.execute(
+            'DELETE FROM grinding WHERE item_id=%s AND prefix=%s AND sn=%s AND id < %s',
+            (*casting, id),
+        )
+        cursor.execute(
+            """DELETE FROM lista_formowania_historia_v2
+               WHERE produkt_id=%s AND prefix=%s AND sn=%s AND production_stage='grinding'""",
+            casting,
+        )
+        history_qa(item_id, sn, prefix, 'grinding', operator, cursor=cursor, czas=new_time)
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+    return mode, f'{prefix}-{sn}'
+
 
 @app.route("/mark_as_grinded_repair/<id>", methods=['POST'])
 def mark_as_grinded_repair(id):

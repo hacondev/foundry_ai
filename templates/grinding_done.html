@@ -257,13 +257,13 @@
                   </div>
                 </div>
 
-                <!-- Modal change grinding date and hours in one field -->
+                <!-- Modal edycji szlifowania -->
                 <div class="modal fade" id="edit_grinding_date_{{item.id}}_{{item.sn}}" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
                   <div class="modal-dialog modal-lg">
                     <div class="modal-content">
 
                       <div class="modal-header">
-                        <h5 class="modal-title" id="exampleModalLabel">Zmiana daty i godziny szlifowania</h5>
+                        <h5 class="modal-title" id="exampleModalLabel">Edycja szlifowania</h5>
                         <button type="button" class="close" data-dismiss="modal" aria-label="Close">
                           <span aria-hidden="true">&times;</span>
                         </button>
@@ -273,12 +273,28 @@
                         <form action="/edit_grinding_item_dg/{{item.id}}" method="POST">
 
                           <h5>
-                            Wybierz nową datę, godzinę oraz operatora szlifowania dla 
+                            Zmień sposób szlifowania, datę lub operatora dla
                             <b>{{item.nazwa_produktu}}</b> o 
                             <b>{{ item.prefix }}-{{ item.sn }}</b>
                           </h5>
 
                           <br>
+
+                          {% set grinding_modes = [
+                            ('0', 'Szlifowanie ręczne'),
+                            ('1', 'Robot G2'),
+                            ('2', 'Robot G6'),
+                            ('3', 'Szlifowanie po robocie'),
+                            ('4', 'Poprawki szlifierskie (zła jakość)')
+                          ] %}
+                          <div class="form-group">
+                            <label for="edit_grinding_mode_{{item.id}}_{{item.sn}}">Sposób szlifowania</label>
+                            <select class="form-control" id="edit_grinding_mode_{{item.id}}_{{item.sn}}" name="grinding_mode" required>
+                              {% for mode, label in grinding_modes %}
+                                <option value="{{ mode }}"{% if mode == item.mode|string %} selected{% endif %}>{{ label }}</option>
+                              {% endfor %}
+                            </select>
+                          </div>
 
                           <div class="form-group">
                             <label for="new_grinding_datetime_{{item.id}}_{{item.sn}}">
@@ -290,7 +306,8 @@
                               class="form-control" 
                               id="new_grinding_datetime_{{item.id}}_{{item.sn}}" 
                               name="new_grinding_datetime" 
-                              value="{{ now.strftime('%Y-%m-%dT%H:%M') }}" 
+                              value="{{ (item.czas or now).strftime('%Y-%m-%dT%H:%M:%S') }}"
+                              step="1"
                               required
                             >
 
@@ -311,7 +328,7 @@
                               <option value="">-- Wybierz operatora --</option>
 
                               {% for operator in operators %}
-                                <option value="{{ operator.operator }}">{{ operator.operator }}</option>
+                                <option value="{{ operator.operator }}"{% if operator.operator == item.operator %} selected{% endif %}>{{ operator.operator }}</option>
                               {% endfor %}
                             </select>
 

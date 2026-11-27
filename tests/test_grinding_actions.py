@@ -4,8 +4,23 @@ import datetime
 from html.parser import HTMLParser
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 import unittest
 from flask import Flask, g, request, session, redirect, url_for, flash, render_template, abort
+
+
+class GrindingCursor(sqlite3.Cursor):
+    def execute(self, sql, params=()):
+        return super().execute(sql.replace('%s', '?').replace(' FOR UPDATE', ''), params)
+
+
+class GrindingConnection(sqlite3.Connection):
+    def start_transaction(self):
+        self.commit()
+        self.execute('BEGIN')
+
+    def cursor(self):
+        return super().cursor(factory=GrindingCursor)
 
 
 class Forms(HTMLParser):
@@ -25,30 +40,30 @@ class Forms(HTMLParser):
 
 class GrindingActionAudit(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:'); self.db.row_factory = sqlite3.Row
+        self.db = sqlite3.connect(':memory:', factory=GrindingConnection); self.db.row_factory = sqlite3.Row
         self.addCleanup(self.db.close)
         self.db.executescript("""
             CREATE TABLE grinding (id INTEGER PRIMARY KEY, item_id INTEGER, prefix TEXT, sn INTEGER,
               nazwa_produktu TEXT, trail INTEGER, waga_zeliwa INTEGER, mode TEXT, klient TEXT,
               operator TEXT, alias TEXT, czas TEXT);
             CREATE TABLE lista_formowania_historia_v2 (produkt_id INTEGER, sn INTEGER,
-              prefix TEXT, production_stage TEXT, operator TEXT);
+              prefix TEXT, production_stage TEXT, operator TEXT, czas TEXT DEFAULT CURRENT_TIMESTAMP);
         """)
         self.history = []
         def query_db(sql, params=None): return [dict(r) for r in self.db.execute(sql.replace("%s", "?"), params or ())]
         def query_update(sql, params=None): self.db.execute(sql.replace("%s", "?"), params or ())
         names = ['mark_as_grinded','mark_as_grinded_repair','edit_grinding_item_dg','edit_grinding_item_rew']
         tree = ast.parse(Path('main.py').read_text(encoding='utf-8'))
-        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names + ['history_qa']]
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names + ['history_qa', 'save_grinding_edit']]
         for n in nodes: n.decorator_list = []
         scope = dict(g=g, request=request, session=session, redirect=redirect, url_for=url_for,
                      flash=flash, datetime=datetime, query_db=query_db, query_update=query_update, query_update_null_in_sql=query_update,
-                     history_qa=lambda *args: self.history.append(args))
+                     abort=abort, mysql=SimpleNamespace(connection=self.db))
         exec(compile(ast.Module(body=nodes,type_ignores=[]),'main.py','exec'),scope)
         real_history = scope['history_qa']
-        def history_qa(*args):
+        def history_qa(*args, **kwargs):
             self.history.append(args)
-            return real_history(*args)
+            return real_history(*args, **kwargs)
         scope['history_qa'] = history_qa
         self.app = Flask(__name__, template_folder=str(Path('templates').resolve()))
         self.app.secret_key = 'isolated-audit'
@@ -154,15 +169,32 @@ class GrindingActionAudit(unittest.TestCase):
                     self.assertEqual(self.history[-1][3], 'grinding-repaired')
 
     def test_edit_forms_update_operator_and_time(self):
-        for view,action,stage in [('grinding_done','edit_grinding_item_dg','grinding-done-edited'),
-                                  ('grinding_rework','edit_grinding_item_rew','grinding-rework-edited')]:
+        self.db.executescript("""
+            INSERT INTO lista_formowania_historia_v2 VALUES
+                (1,100,'AB','grinding','OLD','2026-11-01 11:00:00'),
+                (1,100,'AB','grinding','OLD','2026-11-01 13:00:00'),
+                (1,100,'AB','grinding-repaired','OLD','2026-11-01 13:10:00'),
+                (1,100,'CD','grinding','OLD','2026-11-01 13:10:00'),
+                (1,101,'AB','grinding','OLD','2026-11-01 13:10:00'),
+                (2,100,'AB','grinding','OLD','2026-11-01 13:10:00');
+        """)
+        for view, action in [('grinding_done', 'edit_grinding_item_dg'),
+                             ('grinding_rework', 'edit_grinding_item_rew')]:
             self.db.execute('DELETE FROM grinding'); self.seed()
             data=self.parsed(view).forms['/'+action+'/10']
-            data.update(grinding_operator='WZ',new_grinding_datetime='2026-11-01T12:30')
+            data.update(grinding_operator='AK',new_grinding_datetime='2026-11-01T12:30:45')
             self.assertEqual(self.client.post('/'+action+'/10',data=data).status_code,302)
             row=self.db.execute('SELECT operator,czas FROM grinding').fetchone()
-            self.assertEqual(tuple(row),('WZ','2026-11-01 12:30:00'))
-            self.assertEqual(self.history[-1][3],stage)
+            self.assertEqual(tuple(row),('AK','2026-11-01 12:30:45'))
+            history = self.db.execute('SELECT produkt_id, sn, prefix, production_stage, operator, czas '
+                                      'FROM lista_formowania_historia_v2 ORDER BY rowid').fetchall()
+            self.assertEqual([tuple(record) for record in history], [
+                (1, 100, 'AB', 'grinding-repaired', 'OLD', '2026-11-01 13:10:00'),
+                (1, 100, 'CD', 'grinding', 'OLD', '2026-11-01 13:10:00'),
+                (1, 101, 'AB', 'grinding', 'OLD', '2026-11-01 13:10:00'),
+                (2, 100, 'AB', 'grinding', 'OLD', '2026-11-01 13:10:00'),
+                (1, 100, 'AB', 'grinding', 'AK', row['czas']),
+            ])
 
     def test_edit_changes_only_selected_record(self):
         self.seed()
@@ -171,6 +203,42 @@ class GrindingActionAudit(unittest.TestCase):
         data.update(grinding_operator='WZ',new_grinding_datetime='2026-11-01T12:30')
         self.client.post('/edit_grinding_item_dg/10',data=data)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM grinding WHERE operator='WZ'").fetchone()[0],1)
+
+    def test_edit_removes_only_earlier_rows_of_same_casting(self):
+        for view, action in [('grinding_done', 'edit_grinding_item_dg'),
+                             ('grinding_rework', 'edit_grinding_item_rew')]:
+            with self.subTest(view=view):
+                self.db.execute('DELETE FROM grinding')
+                self.seed('3' if view == 'grinding_rework' else '0')
+                self.db.executemany(
+                    "INSERT INTO grinding (id,item_id,prefix,sn,mode) VALUES (?,?,?,?,?)",
+                    [(7,1,'AB',100,'0'), (8,1,'AB',100,'4'), (6,2,'AB',100,'0'),
+                     (9,1,'AB',101,'0'), (11,1,'AB',100,'4')],
+                )
+                data = self.parsed(view).forms['/' + action + '/10']
+                data.update(grinding_operator='WZ', grinding_mode='1')
+                response = self.client.post('/' + action + '/10', data=data)
+                self.assertEqual(response.status_code, 302)
+                rows = self.db.execute('SELECT id,mode FROM grinding ORDER BY id')
+                self.assertEqual([tuple(row) for row in rows], [(6,'0'), (9,'0'), (10,'1'), (11,'4')])
+
+    def test_failed_history_write_rolls_back_edit_and_cleanup(self):
+        self.seed()
+        self.db.executescript("""
+            INSERT INTO grinding (id,item_id,prefix,sn,mode) VALUES (8,1,'AB',100,'3');
+            INSERT INTO lista_formowania_historia_v2 VALUES
+                (1,100,'AB','grinding','OLD','2026-10-31 10:00:00');
+            CREATE TRIGGER reject_history BEFORE INSERT ON lista_formowania_historia_v2
+            BEGIN SELECT RAISE(ABORT, 'history unavailable'); END;
+        """)
+        data = self.parsed('grinding_done').forms['/edit_grinding_item_dg/10']
+        data.update(grinding_operator='WZ', grinding_mode='1')
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.client.post('/edit_grinding_item_dg/10', data=data)
+        rows = self.db.execute('SELECT id,mode FROM grinding ORDER BY id')
+        self.assertEqual([tuple(row) for row in rows], [(8,'3'), (10,'0')])
+        history = self.db.execute('SELECT operator, czas FROM lista_formowania_historia_v2')
+        self.assertEqual([tuple(row) for row in history], [('OLD', '2026-10-31 10:00:00')])
 
     def test_audit_nonprivileged_user_can_post_edit(self):
         self.seed()
