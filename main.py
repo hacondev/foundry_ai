@@ -4800,85 +4800,15 @@ def casting_report_tmp_items_to_dispaly():
 
 @app.route("/find_product", methods=['POST', 'GET'])
 def find_product():
-    product = request.form['product']
-    casting_from = request.form.get("defects_from")
-    casting_to = request.form.get("defects_to")
-
-    if not casting_to and not casting_from:
-        today = datetime.datetime.today().date()
-        casting_to = today
-        casting_from = today - timedelta(days=180)
-
-    query = "SELECT id FROM lista_formowania_v2 tab1 LEFT JOIN produkty tab2 ON tab1.id_produktu = tab2.produkt_id WHERE tab1.item_status IN('casted', 'cooling', 'knockout', 'grinding') AND tab2.customer ='Still' AND tab2.nazwa='" + product + "' AND data_zalania BETWEEN '" + str(casting_from) + "' AND '" + str(casting_to) + "' ORDER BY id DESC"
-    final_list_of_results = []
-    counterweights = query_db(query)
-
-    for i in counterweights:
-        list_of_counterweights = items_data(i['id'])
-
-        for i in list_of_counterweights:
-            try:
-                query = "SELECT decyzja, wada, czas FROM `defects` WHERE sn=" + str(i['sn']) + " AND form_id=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-            
-            results = query_db_first(query)
-            try:
-                i['data_defectu'] = str(results['czas'])
-            except TypeError:
-                i['data_defectu'] = '-'
-            try:
-                i['decyzja'] = results['decyzja']
-            except TypeError:
-                i['decyzja'] = '-'
-            try:
-                i['wada'] = results['wada']
-            except TypeError:
-                i['wada'] = '-'
-
-            final_list_of_results.append(i)
-    
-    
-    for i in final_list_of_results:
-        try:
-            query = "SELECT * FROM `still_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-        except IndexError:
-            continue
-        res = query_db_first(query)
-    
-        try:
-            i['result'] = res['result_inspection']
-        except TypeError:
-            i['result'] = '-'
-
-        if i['result'] != '-':
-            i['operator'] = res['operator']
-            i['czas'] = res['czas']
-            i['result'] = res['result_inspection']
-            if res['trail'] == '1':
-                i['trail'] = 'TAK'
-            else:
-                i['trail'] = 'NIE'
-              
-            if res['defect'] == None:
-                i['defect'] = '-'
-            else:
-                i['defect'] = res['defect']
-             
-            i['customer'] = 'Still'
-
-        else:
-            i['operator'] = '-'
-            i['czas'] = '-'
-            i['result'] = '-'
-            i['defect'] = '-'
-            i['customer'] = 'Still'
-        
-    return render_qa_knockout_report('Still', final_list_of_results)
+    return render_qa_product_search('Still')
 
 
 @app.route("/find_product_kion_polska", methods=['POST', 'GET'])
 def find_product_kion_polska():
+    return render_qa_product_search('Kion Polska')
+
+
+def render_qa_product_search(customer):
     product = request.form['product']
     casting_from = request.form.get("defects_from")
     casting_to = request.form.get("defects_to")
@@ -4888,72 +4818,10 @@ def find_product_kion_polska():
         casting_to = today
         casting_from = today - timedelta(days=180)
 
-    query = "SELECT id FROM lista_formowania_v2 tab1 LEFT JOIN produkty tab2 ON tab1.id_produktu = tab2.produkt_id WHERE tab1.item_status IN('casted', 'cooling', 'knockout', 'grinding') AND tab2.customer ='Kion Polska' AND tab2.nazwa='" + product + "' AND data_zalania BETWEEN '" + str(casting_from) + "' AND '" + str(casting_to) + "' ORDER BY id DESC"
-    final_list_of_results = []
-    counterweights = query_db(query)
-
-    for i in counterweights:
-        list_of_counterweights = items_data(i['id'])
-
-        for i in list_of_counterweights:
-            try:
-                query = "SELECT decyzja, wada, czas FROM `defects` WHERE sn=" + str(i['sn']) + " AND form_id=" + str(i['id']) + " ORDER BY id DESC"
-            except IndexError:
-                continue
-            
-            results = query_db_first(query)
-            try:
-                i['data_defectu'] = str(results['czas'])
-            except TypeError:
-                i['data_defectu'] = '-'
-            try:
-                i['decyzja'] = results['decyzja']
-            except TypeError:
-                i['decyzja'] = '-'
-            try:
-                i['wada'] = results['wada']
-            except TypeError:
-                i['wada'] = '-'
-
-            final_list_of_results.append(i)
-    
-    
-    for i in final_list_of_results:
-        try:
-            query = "SELECT * FROM `kion_inspection` WHERE sn=" + str(i['sn']) + " AND ids=" + str(i['id']) + " ORDER BY id DESC"
-        except IndexError:
-            continue
-        res = query_db_first(query)
-    
-        try:
-            i['result'] = res['result_inspection']
-        except TypeError:
-            i['result'] = '-'
-
-        if i['result'] != '-':
-            i['operator'] = res['operator']
-            i['czas'] = res['czas']
-            i['result'] = res['result_inspection']
-            if res['trail'] == '1':
-                i['trail'] = 'TAK'
-            else:
-                i['trail'] = 'NIE'
-              
-            if res['defect'] == None:
-                i['defect'] = '-'
-            else:
-                i['defect'] = res['defect']
-             
-            i['customer'] = 'Kion Polska'
-
-        else:
-            i['operator'] = '-'
-            i['czas'] = '-'
-            i['result'] = '-'
-            i['defect'] = '-'
-            i['customer'] = 'Kion Polska'
-        
-    return render_qa_knockout_report('Kion Polska', final_list_of_results)
+    items = qa_knockout_items(
+        customer, product=product, casting_from=casting_from, casting_to=casting_to,
+    )
+    return render_qa_knockout_report(customer, items)
 
 
 @app.route("/claims", methods=['POST', 'GET'])
@@ -5508,7 +5376,10 @@ QA_KNOCKOUT_REPORTS = {
 }
 
 
-def qa_knockout_items(customer, prefix=None, sn=None, *, form_limit=QA_DEFAULT_FORM_LIMIT):
+def qa_knockout_items(
+    customer, prefix=None, sn=None, *, form_limit=QA_DEFAULT_FORM_LIMIT,
+    product=None, casting_from=None, casting_to=None,
+):
     _, inspection_table, checks, extra_measurements = QA_KNOCKOUT_REPORTS[customer]
     measurements = ('operator', 'czas', *extra_measurements)
     result_column = 'result_inspection' if customer in ('Still', 'Kion Polska') else 'result'
@@ -5533,7 +5404,20 @@ def qa_knockout_items(customer, prefix=None, sn=None, *, form_limit=QA_DEFAULT_F
             f'inspection.{result_column} AS result_inspection',
             *(f'inspection.{field}' for field in (*checks, *measurements)),
         ))
-    if sn is None:
+    if product is not None:
+        inspection_fields += ', inspection.trail AS inspection_trail'
+        form_source = ""
+        knockout_time = "NULL"
+        form_filter = """
+            WHERE form.item_status IN ('casted', 'cooling', 'knockout', 'grinding')
+              AND product.customer = %s
+              AND product.nazwa = %s
+              AND form.data_zalania BETWEEN %s AND %s
+        """
+        form_params = (customer, product, casting_from, casting_to)
+        serial_filter = ""
+        serial_params = ()
+    elif sn is None:
         form_source = """
             JOIN (
                 SELECT history.produkt_id, MAX(history.czas) AS knockout_time
@@ -5631,9 +5515,13 @@ def qa_knockout_items(customer, prefix=None, sn=None, *, form_limit=QA_DEFAULT_F
         else:
             item['data_defectu'] = str(item['defect_time'])
 
-        if item['inspection_id'] is None:
+        if item['inspection_id'] is None or (
+            product is not None and item['result_inspection'] == '-'
+        ):
             item.update(dict.fromkeys((*checks, *measurements, 'result_inspection'), '-'))
         else:
+            if product is not None:
+                item['trail'] = 'TAK' if item['inspection_trail'] == '1' else 'NIE'
             for field in checks:
                 item[field] = 'OK' if item[field] == '1' else 'NOK'
             if 'defect' in item and item['defect'] is None:
