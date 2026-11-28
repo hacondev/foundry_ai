@@ -53,6 +53,7 @@ class WarehouseTests(unittest.TestCase):
                 item_status TEXT, data_zmontowania TEXT, data_zalania TEXT, data_wybicia TEXT,
                 zmodyfikowane_przez TEXT, data_ostatniej_modyfikacji TEXT);
             CREATE TABLE produkty(produkt_id INTEGER, customer TEXT, sztuk INTEGER, waga_zeliwa NUMERIC);
+            CREATE TABLE defects(id INTEGER PRIMARY KEY, form_id INTEGER, sn INTEGER, decyzja TEXT);
             CREATE TABLE grinding(id INTEGER PRIMARY KEY, item_id INTEGER, prefix TEXT,
                 sn INTEGER, waga_zeliwa NUMERIC, czas TEXT, operator TEXT, mode TEXT);
             INSERT INTO produkty VALUES (123,'Liebherr',2,125.5);
@@ -331,7 +332,7 @@ class WarehouseTests(unittest.TestCase):
                     self.event(form_id, stage)
                 items = self.rows(status)
                 html = template.render(
-                    items=items, total=len(items), page=1, pages=1, status=status, search='',
+                    items=items, total=len(items), page=1, pages=1, status='qa_received' if status in ('qa_ok', 'qa_nok') else status, search='',
                     format_tonnage=format_warehouse_tonnage,
                     details=load_form_castings(self.cursor, items)
                     if status in ('assembled', 'casted', 'knockout', 'grinding') else items,
@@ -383,13 +384,15 @@ class WarehouseTests(unittest.TestCase):
         env = Environment(loader=FileSystemLoader(Path(__file__).resolve().parents[1]/'templates'),
                           autoescape=True)
         html = env.get_template('warehouse.html').render(
-            items=items, total=2, page=1, pages=1, status='qa_ok', search='',
+            items=items, total=2, page=1, pages=1, status='qa_received', search='',
             format_tonnage=format_warehouse_tonnage,
             statuses=WAREHOUSE_STATUSES, first=1, last=2, session={'user':'tester'},
             url_for=lambda endpoint, **params: '/'+endpoint)
-        self.assertEqual(html.count('<span class="badge badge-danger">Powtórka</span>'), 1)
+        self.assertEqual(html.count('<span class="badge badge-primary">Tak</span>'), 1)
+        self.assertIn('<th scope="col">Powtórka</th>', html)
+        self.assertIn('<td><div>Nie</div><div><span class="badge badge-primary">Tak</span></div></td>', html)
         self.assertNotIn('AE-1040', html)
-        self.assertIn('Podsumowanie odlewów odebranych jakościowo — OK', html)
+        self.assertIn('Podsumowanie odlewów odebranych jakościowo', html)
         rows = html.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
         self.assertEqual(rows.count('<tr>'), 1)
         serial_lines = rows.split('<div class="text-nowrap">')[1:]
@@ -438,14 +441,15 @@ class WarehouseTests(unittest.TestCase):
         self.db.execute("UPDATE lista_formowania_sn SET canceled=1 WHERE id=105")
         self.db.execute("UPDATE lista_formowania_sn SET canceled=NULL WHERE id=104")
         self.event(103, 'qa_canceled', 103, 'LT')
-        response=client.get('/warehouse?status=qa_ok&q=liebherr')
+        response=client.get('/warehouse?status=qa_received&q=liebherr')
         self.assertEqual(response.status_code,200)
         html=response.get_data(as_text=True)
         parser=Links(); parser.feed(html)
-        self.assertEqual(len(parser.serials),102)
+        self.assertEqual(len(parser.serials),103)
+        self.assertIn('/quality?sn=LT-106', parser.serials)
         for excluded_sn in (103, 104, 105):
             self.assertNotIn(f'/quality?sn=LT-{excluded_sn}', parser.serials)
-        self.assertIn('<td class="text-center">102</td><td class="text-center">12,801</td>', html)
+        self.assertIn('<td class="text-center">103</td><td class="text-center">12,927</td>', html)
         self.assertEqual(html.count('<table '), 1)
         self.assertNotIn('id="warehouse-all-totals"', html)
         self.assertFalse(parser.pages)
@@ -458,14 +462,21 @@ class WarehouseTests(unittest.TestCase):
         self.event(103, 'qa_canceled', 103, 'LT')
         self.db.execute("INSERT INTO lista_formowania_sn(id,produkt_id,prefix,sn) VALUES (116,106,'LT',116)")
         self.event(106, 'qa_nok', 116, 'LT')
-        nok_html = client.get('/warehouse?status=qa_nok').get_data(as_text=True)
-        nok = Links(); nok.feed(nok_html)
-        self.assertCountEqual(nok.serials, ['/quality?sn=LT-104', '/quality?sn=LT-106', '/quality?sn=LT-116'])
-        self.assertIn('Podsumowanie odlewów odebranych jakościowo — NOK', nok_html)
-        nok_rows = nok_html.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
-        self.assertEqual(nok_rows.count('<tr>'), 1)
-        self.assertEqual(nok_rows.count('<div class="text-nowrap">'), 2)
-        self.assertIn('<td class="text-center">2</td><td class="text-center">3</td><td class="text-center">0,377</td>', nok_html)
+        self.db.execute("INSERT INTO defects VALUES (1,106,106,'złomować'), (2,106,116,'złomować'), (3,106,116,'spawanie')")
+        received_html = client.get('/warehouse?status=qa_received').get_data(as_text=True)
+        received = Links(); received.feed(received_html)
+        self.assertCountEqual(received.serials, [
+            f'/quality?sn=LT-{sn}' for sn in (*range(1, 103), 104, 106, 116)
+        ])
+        self.assertIn('Podsumowanie odlewów odebranych jakościowo', received_html)
+        self.assertIn('<th scope="col">Wynik</th>', received_html)
+        self.assertIn('title="LT-1">OK</span>', received_html)
+        self.assertIn('title="LT-106">SCRAP</span>', received_html)
+        self.assertIn('class="badge badge-danger" title="LT-116">NOK</span>', received_html)
+        self.assertIn('<td class="text-center">104</td><td class="text-center">105</td><td class="text-center">13,178</td>', received_html)
+        for legacy_status in ('qa_ok', 'qa_nok'):
+            self.assertEqual(client.get('/warehouse', query_string={'status': legacy_status}).get_data(as_text=True),
+                             received_html)
         self.assertEqual(client.get('/warehouse?status=invalid').status_code,400)
         for removed_status in ('formed', 'cooling'):
             self.assertEqual(client.get('/warehouse', query_string={'status': removed_status}).status_code,400)
@@ -595,10 +606,10 @@ class WarehouseTests(unittest.TestCase):
         self.assertNotIn('starszy wpis', grinding_html)
         self.assertNotIn('pomijany wpis', grinding_html)
         self.assertIn('LT-900', client.get('/warehouse?status=grinding&q=LT-900').get_data(as_text=True))
-        for visible_status in ('assembled', 'casted', 'knockout', 'grinding', 'qa_ok', 'qa_nok', 'shipment'):
+        for visible_status in ('assembled', 'casted', 'knockout', 'grinding', 'qa_received', 'shipment'):
             self.assertIn(f'<option value="{visible_status}"', default_html)
             self.assertEqual(client.get('/warehouse', query_string={'status': visible_status}).status_code, 200)
-        for removed_status in ('formed', 'cooling'):
+        for removed_status in ('formed', 'cooling', 'qa_ok', 'qa_nok'):
             self.assertNotIn(f'<option value="{removed_status}"', default_html)
         self.assertEqual(client.get('/warehouse?page=0').status_code,400)
 
@@ -612,7 +623,7 @@ class WarehouseTests(unittest.TestCase):
         for source, endpoint, label in [('forming', '/foundry_office', 'Powrót do formowania'),
                                          ('', '/quality', 'Quality')]:
             entry = {'source': source} if source else {}
-            for status in ('qa_ok', 'qa_nok', 'shipment'):
+            for status in ('qa_received', 'shipment'):
                 response = client.get('/warehouse', query_string=dict(entry, status=status, q='liebherr'))
                 html = response.get_data(as_text=True)
                 self.assertIn(f'href="{endpoint}">{label}</a>', html)

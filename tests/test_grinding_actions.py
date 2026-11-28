@@ -46,7 +46,7 @@ class GrindingActionAudit(unittest.TestCase):
             CREATE TABLE grinding (id INTEGER PRIMARY KEY, item_id INTEGER, prefix TEXT, sn INTEGER,
               nazwa_produktu TEXT, trail INTEGER, waga_zeliwa INTEGER, mode TEXT, klient TEXT,
               operator TEXT, alias TEXT, czas TEXT);
-            CREATE TABLE lista_formowania_historia_v2 (produkt_id INTEGER, sn INTEGER,
+            CREATE TABLE lista_formowania_historia_v2 (id INTEGER PRIMARY KEY, produkt_id INTEGER, sn INTEGER,
               prefix TEXT, production_stage TEXT, operator TEXT, czas TEXT DEFAULT CURRENT_TIMESTAMP);
         """)
         self.history = []
@@ -170,7 +170,7 @@ class GrindingActionAudit(unittest.TestCase):
 
     def test_edit_forms_update_operator_and_time(self):
         self.db.executescript("""
-            INSERT INTO lista_formowania_historia_v2 VALUES
+            INSERT INTO lista_formowania_historia_v2 (produkt_id, sn, prefix, production_stage, operator, czas) VALUES
                 (1,100,'AB','grinding','OLD','2026-11-01 11:00:00'),
                 (1,100,'AB','grinding','OLD','2026-11-01 13:00:00'),
                 (1,100,'AB','grinding-repaired','OLD','2026-11-01 13:10:00'),
@@ -186,14 +186,15 @@ class GrindingActionAudit(unittest.TestCase):
             self.assertEqual(self.client.post('/'+action+'/10',data=data).status_code,302)
             row=self.db.execute('SELECT operator,czas FROM grinding').fetchone()
             self.assertEqual(tuple(row),('AK','2026-11-01 12:30:45'))
-            history = self.db.execute('SELECT produkt_id, sn, prefix, production_stage, operator, czas '
-                                      'FROM lista_formowania_historia_v2 ORDER BY rowid').fetchall()
+            history = self.db.execute('SELECT id, produkt_id, sn, prefix, production_stage, operator, czas '
+                                      'FROM lista_formowania_historia_v2 ORDER BY id').fetchall()
             self.assertEqual([tuple(record) for record in history], [
-                (1, 100, 'AB', 'grinding-repaired', 'OLD', '2026-11-01 13:10:00'),
-                (1, 100, 'CD', 'grinding', 'OLD', '2026-11-01 13:10:00'),
-                (1, 101, 'AB', 'grinding', 'OLD', '2026-11-01 13:10:00'),
-                (2, 100, 'AB', 'grinding', 'OLD', '2026-11-01 13:10:00'),
-                (1, 100, 'AB', 'grinding', 'AK', row['czas']),
+                (1, 1, 100, 'AB', 'grinding', 'OLD', '2026-11-01 11:00:00'),
+                (2, 1, 100, 'AB', 'grinding', 'AK', row['czas']),
+                (3, 1, 100, 'AB', 'grinding-repaired', 'OLD', '2026-11-01 13:10:00'),
+                (4, 1, 100, 'CD', 'grinding', 'OLD', '2026-11-01 13:10:00'),
+                (5, 1, 101, 'AB', 'grinding', 'OLD', '2026-11-01 13:10:00'),
+                (6, 2, 100, 'AB', 'grinding', 'OLD', '2026-11-01 13:10:00'),
             ])
 
     def test_edit_changes_only_selected_record(self):
@@ -226,9 +227,9 @@ class GrindingActionAudit(unittest.TestCase):
         self.seed()
         self.db.executescript("""
             INSERT INTO grinding (id,item_id,prefix,sn,mode) VALUES (8,1,'AB',100,'3');
-            INSERT INTO lista_formowania_historia_v2 VALUES
+            INSERT INTO lista_formowania_historia_v2 (produkt_id, sn, prefix, production_stage, operator, czas) VALUES
                 (1,100,'AB','grinding','OLD','2026-10-31 10:00:00');
-            CREATE TRIGGER reject_history BEFORE INSERT ON lista_formowania_historia_v2
+            CREATE TRIGGER reject_history BEFORE UPDATE ON lista_formowania_historia_v2
             BEGIN SELECT RAISE(ABORT, 'history unavailable'); END;
         """)
         data = self.parsed('grinding_done').forms['/edit_grinding_item_dg/10']

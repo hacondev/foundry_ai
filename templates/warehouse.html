@@ -37,7 +37,7 @@
     </nav>
     <main role="main" class="col-md-9 ml-sm-auto col-lg-10 px-md-4">
       {% set forms = status in ('assembled', 'casted', 'knockout', 'grinding') %}
-      {% set grouped_castings = status in ('casted', 'knockout', 'grinding', 'qa_ok', 'qa_nok', 'shipment') %}
+      {% set grouped_castings = status in ('casted', 'knockout', 'grinding', 'qa_received', 'shipment') %}
       {% set grouped_forms = status == 'assembled' or grouped_castings %}
       {% set casting_view = grouped_castings %}
       {% set date_label = {'assembled': 'Data montażu', 'casted': 'Data zalania', 'knockout': 'Data wybicia', 'grinding': 'Data oczyszczenia'} %}
@@ -103,14 +103,13 @@
           'casted': 'Podsumowanie form zalanych',
           'knockout': 'Podsumowanie form wybitych',
           'grinding': 'Podsumowanie form oczyszczonych',
-          'qa_ok': 'Podsumowanie odlewów odebranych jakościowo — OK',
-          'qa_nok': 'Podsumowanie odlewów odebranych jakościowo — NOK',
+          'qa_received': 'Podsumowanie odlewów odebranych jakościowo',
           'shipment': 'Podsumowanie odlewów wysłanych'
         } %}
         <h2 class="h5" id="warehouse-summary">{{ grouped_headings[status] }}</h2>
         <div class="table-responsive">
           <table class="table table-striped table-sm table-bordered warehouse-row-hover warehouse-summary-table" aria-labelledby="warehouse-summary">
-            <thead class="thead-dark"><tr><th scope="col">MES</th><th scope="col">Numery seryjne odlewów</th><th scope="col">Nazwa odlewu</th>{% if grouped_castings %}<th scope="col">Alias / powtórka</th><th scope="col">Próba</th>{% endif %}<th scope="col" class="text-center">Liczba form</th><th scope="col" class="text-center">Liczba odlewów</th><th scope="col" class="text-center">Tonaż [t]</th></tr></thead>
+            <thead class="thead-dark"><tr><th scope="col">MES</th><th scope="col">Numery seryjne odlewów</th>{% if status == 'qa_received' %}<th scope="col">Wynik</th>{% endif %}<th scope="col">Nazwa odlewu</th>{% if grouped_castings %}<th scope="col">Powtórka</th><th scope="col">Próba</th>{% endif %}<th scope="col" class="text-center">Liczba form</th><th scope="col" class="text-center">Liczba odlewów</th><th scope="col" class="text-center">Tonaż [t]</th></tr></thead>
             <tbody>
             {% for product, entries in displayed_forms|groupby('nazwa_produktu', default='—') %}
               {% set product_rows = castings_by_product[product] if grouped_castings else entries %}
@@ -124,9 +123,16 @@
                   <div class="text-nowrap">{% for casting in castings_by_form.get(form.form_id, []) %}{{ casting_link(casting) }}{{ ', ' if not loop.last }}{% else %}—{% endfor %}</div>
                   {% endfor %}
                 </td>
+                {% if status == 'qa_received' %}
+                <td>
+                  {% for form in entries %}
+                  <div class="text-nowrap warehouse-result">{% for casting in castings_by_form.get(form.form_id, []) %}<span class="badge {{ 'badge-success' if casting.quality_result == 'OK' else 'badge-danger' }}" title="{{ casting.prefix }}-{{ casting.sn }}">{{ casting.quality_result }}</span>{{ ', ' if not loop.last }}{% endfor %}</div>
+                  {% endfor %}
+                </td>
+                {% endif %}
                 <td>{{ product or '—' }}</td>
                 {% if grouped_castings %}
-                <td>{% for form in entries %}<div>{% if form.alias and form.alias|trim and form.alias|trim != '-' %}<span class="badge badge-danger">Powtórka</span>{% else %}—{% endif %}</div>{% endfor %}</td>
+                <td>{% for form in entries %}<div>{% if form.alias and form.alias|trim and form.alias|trim != '-' %}<span class="badge badge-primary">Tak</span>{% else %}Nie{% endif %}</div>{% endfor %}</td>
                 <td>{% for form in entries %}<div>{{ 'Tak' if form.trail|string == '1' else 'Nie' }}</div>{% endfor %}</td>
                 {% endif %}
                 <td class="text-center">{{ entries|length }}</td><td class="text-center">{{ quantities|sum if quantities|length == product_rows|length else '—' }}</td><td class="text-center" data-order="{{ weight if weight is number else -1 }}">{{ format_tonnage(weight) if weight is number else '—' }}</td>
@@ -134,7 +140,7 @@
             {% endfor %}
             </tbody>
             <tfoot class="thead-light font-weight-bold">
-              <tr><th scope="row">Razem</th><td></td><td></td>{% if grouped_castings %}<td></td><td></td>{% endif %}<td class="text-center">{{ displayed_forms|length }}</td><td class="text-center">{{ page_quantity }}</td><td class="text-center">{{ page_tonnage }}</td></tr>
+              <tr><th scope="row">Razem</th><td></td>{% if status == 'qa_received' %}<td></td>{% endif %}<td></td>{% if grouped_castings %}<td></td><td></td>{% endif %}<td class="text-center">{{ displayed_forms|length }}</td><td class="text-center">{{ page_quantity }}</td><td class="text-center">{{ page_tonnage }}</td></tr>
             </tfoot>
           </table>
         </div>
@@ -143,14 +149,14 @@
       <p class="text-muted">{% if forms %}Lista pokazuje odlewy przypisane do form na bieżącej stronie.{% else %}Status pochodzi z ostatniego wpisu w historii odlewu według ID.{% endif %} Każdy wiersz odpowiada jednemu odlewowi.</p>
       <div class="table-responsive{% if casting_view %} mb-3{% endif %}">
         <table id="warehouse-table" class="table table-striped table-sm {{ 'table-bordered warehouse-row-hover' if casting_view else 'table-hover' }}">
-          <thead class="{{ 'thead-dark' if casting_view else 'thead-light' }}"><tr><th>MES</th><th>Numer seryjny</th><th>Produkt</th>{% if not casting_view %}<th>Klient</th><th>Production Order</th>{% endif %}<th>Alias / powtórka</th><th>Próba</th>{% if casting_view %}<th class="text-center">Liczba odlewów</th><th class="text-center">Tonaż [t]</th>{% else %}<th>{{ 'Aktualny status' if forms else 'Status w historii' }}</th><th>{{ date_label.get(status, 'Data zdarzenia') }}</th><th>{{ 'Zmodyfikował' if forms and status != 'grinding' else 'Operator' }}</th>{% endif %}</tr></thead>
+          <thead class="{{ 'thead-dark' if casting_view else 'thead-light' }}"><tr><th>MES</th><th>Numer seryjny</th><th>Produkt</th>{% if not casting_view %}<th>Klient</th><th>Production Order</th>{% endif %}<th>Powtórka</th><th>Próba</th>{% if casting_view %}<th class="text-center">Liczba odlewów</th><th class="text-center">Tonaż [t]</th>{% else %}<th>{{ 'Aktualny status' if forms else 'Status w historii' }}</th><th>{{ date_label.get(status, 'Data zdarzenia') }}</th><th>{{ 'Zmodyfikował' if forms and status != 'grinding' else 'Operator' }}</th>{% endif %}</tr></thead>
           <tbody>
           {% for item in casting_rows %}
             <tr>
               <td>{{ item.form_id }}</td><td>{% if item.sn is not none %}{{ casting_link(item) }}{% else %}—{% endif %}</td>
               <td>{{ item.nazwa_produktu or '—' }}</td>{% if not casting_view %}<td>{{ item.customer or '—' }}</td><td>{{ item.mes_po_id or '—' }}</td>{% endif %}
               {% set has_alias = item.alias and item.alias|trim and item.alias|trim != '-' %}
-              <td>{% if has_alias %}<span class="badge badge-danger">Powtórka</span>{% else %}—{% endif %}</td>
+              <td>{% if has_alias %}<span class="badge badge-primary">Tak</span>{% else %}Nie{% endif %}</td>
               <td>{{ 'Tak' if item.trail|string == '1' else 'Nie' }}</td>
               {% if casting_view %}
               <td class="text-center">{{ item.casting_quantity }}</td>

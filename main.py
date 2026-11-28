@@ -4018,9 +4018,14 @@ def production_orders():
 @login_required()
 def warehouse():
     warehouse_source = 'forming' if request.args.get('source') == 'forming' else ''
-    statuses = {value: label for value, label in WAREHOUSE_STATUSES.items()
+    quality_stages = ('qa_ok', 'qa_nok')
+    statuses = {('qa_received' if value in quality_stages else value):
+                ('Odebrano jakościowo' if value in quality_stages else label)
+                for value, label in WAREHOUSE_STATUSES.items()
                 if value not in ('formed', 'cooling')}
     status = request.args.get('status', 'assembled')
+    if status in quality_stages:
+        status = 'qa_received'
     search = request.args.get('q', '').strip()[:100]
     if status not in statuses:
         abort(400, description='Nieprawidłowy etap magazynu.')
@@ -4033,9 +4038,16 @@ def warehouse():
     cursor = mysql.new_cursor(dictionary=True)
     try:
         form_status = status in ('assembled', 'casted', 'knockout', 'grinding')
-        client_paging = form_status or status in ('qa_ok', 'qa_nok', 'shipment')
-        items, total = load_warehouse(cursor, status=status, search=search,
-                                      page=None if client_paging else page)
+        client_paging = form_status or status in ('qa_received', 'shipment')
+        if status == 'qa_received':
+            items = []
+            for stage in quality_stages:
+                stage_items, _ = load_warehouse(cursor, status=stage, search=search, page=None)
+                items.extend(stage_items)
+            total = len(items)
+        else:
+            items, total = load_warehouse(cursor, status=status, search=search,
+                                          page=None if client_paging else page)
         details = load_form_castings(cursor, items) if form_status else items
         summary = load_warehouse_summary(cursor, status, search) if items and not client_paging else []
     finally:
@@ -6037,11 +6049,19 @@ def save_grinding_edit(id):
             (*casting, id),
         )
         cursor.execute(
-            """DELETE FROM lista_formowania_historia_v2
-               WHERE produkt_id=%s AND prefix=%s AND sn=%s AND production_stage='grinding'""",
+            """SELECT id FROM lista_formowania_historia_v2
+               WHERE produkt_id=%s AND prefix=%s AND sn=%s AND production_stage='grinding'
+               ORDER BY id DESC LIMIT 1 FOR UPDATE""",
             casting,
         )
-        history_qa(item_id, sn, prefix, 'grinding', operator, cursor=cursor, czas=new_time)
+        history = cursor.fetchone()
+        if history is None:
+            history_qa(item_id, sn, prefix, 'grinding', operator, cursor=cursor, czas=new_time)
+        else:
+            cursor.execute(
+                'UPDATE lista_formowania_historia_v2 SET operator=%s, czas=%s WHERE id=%s',
+                (operator, new_time, history[0]),
+            )
         connection.commit()
     except Exception:
         connection.rollback()

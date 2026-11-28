@@ -184,10 +184,22 @@ def load_warehouse(cursor, status='formed', search='', *, page=1):
         raise ValueError('Nieprawidłowy etap magazynu.')
     if page is not None and (not isinstance(page, int) or page < 1):
         raise ValueError('Nieprawidłowy numer strony.')
-    sql = WAREHOUSE_CTE + """
+    quality_result = ''
+    if status in ('qa_ok', 'qa_nok'):
+        quality_result = """
+            CASE WHEN (
+                SELECT LOWER(TRIM(d.decyzja)) FROM defects d
+                WHERE d.form_id = current_events.form_id AND d.sn = current_events.sn
+                ORDER BY d.id DESC LIMIT 1
+            ) = 'złomować' THEN 'SCRAP'
+            WHEN production_stage = 'qa_ok' THEN 'OK'
+            ELSE 'NOK' END AS quality_result,
+        """
+    sql = WAREHOUSE_CTE + f"""
         SELECT serial_id, form_id, prefix, sn, mes_po_id, nazwa_produktu, alias,
                trail, repeated, customer, stage_group, production_stage, czas, operator,
                casting_quantity, weight_kg, unit_weight_kg,
+               {quality_result}
                COUNT(*) OVER () AS total_count
     """ + WAREHOUSE_FILTER + """
         ORDER BY CASE WHEN event_id IS NULL THEN czas END DESC,
