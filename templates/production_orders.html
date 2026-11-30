@@ -245,13 +245,13 @@
                       <th>D. wybij.</th>
                       <th>D. zalania</th>
                       <th>D. form.</th>
-                      <th>S/N</th>
+                      <th class="text-center">S/N</th>
 
                   </tr>
 
                   <tr class="filters">
                       {% for i in range(24) %}
-                          <th{% if 16 <= i <= 22 %} class="production-date-column"{% endif %}>
+                          <th{% if 16 <= i <= 22 %} class="production-date-column"{% elif i == 23 %} class="text-center"{% endif %}>
                               <input type="text" placeholder="Filtruj">
                           </th>
                       {% endfor %}
@@ -336,14 +336,16 @@
                           {% endif %}
                       </td>
 
-                      <td>
+                      <td class="text-center">
                           {% if item.assigned_sn is not none %}
+                              {% if item.has_active_repair %}<span class="production-formed-date production-repair-badge text-white"><span class="sr-only">Aktywna naprawa </span>{% endif %}
                               {% if item.assigned_prefix and item.assigned_prefix|trim and item.assigned_sn|string|trim %}
                                   {% set serial = item.assigned_prefix|trim ~ '-' ~ item.assigned_sn|string|trim %}
-                                  <a href="{{ url_for('quality', sn=serial) }}" target="_blank" rel="noopener noreferrer" title="Otwórz historię produktu">{{ serial }}</a>
+                                  <a href="{{ url_for('quality', sn=serial) }}" target="_blank" rel="noopener noreferrer" title="Otwórz historię produktu"{% if item.has_active_repair %} class="text-white"{% endif %}>{{ serial }}</a>
                               {% else %}
                                   {% if item.assigned_prefix %}{{ item.assigned_prefix }}-{% endif %}{{ item.assigned_sn }}
                               {% endif %}
+                              {% if item.has_active_repair %}</span>{% endif %}
                           {% else %}
                               --
                           {% endif %}

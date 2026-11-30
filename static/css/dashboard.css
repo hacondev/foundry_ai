@@ -188,3 +188,18 @@ th.dt-center, td.dt-center { text-align: center; }
       letter-spacing: .12em;
       text-transform: uppercase;
   }
+#table_production_orders .production-formed-date.production-repair-badge {
+  width: max-content;
+  margin-inline: auto;
+  padding-inline: 3px;
+  background-color: #dc3545;
+  animation: production-repair-blink 1s step-end infinite;
+}
+
+@keyframes production-repair-blink {
+  50% { background-color: #a71d2a; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #table_production_orders .production-formed-date.production-repair-badge { animation: none; }
+}

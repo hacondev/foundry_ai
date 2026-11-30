@@ -24,6 +24,7 @@ class ProductionSerialTests(unittest.TestCase):
                 db.execute('CREATE TABLE ' + table + '(' + ','.join(f + ' TEXT' for f in fields) + ')')
             db.executescript('''
                 CREATE TABLE lista_formowania_sn(id INTEGER, mes_po_id TEXT, prefix TEXT, sn INTEGER, produkt_id INTEGER);
+                CREATE TABLE lista_formowania_naprawy(prefix TEXT, sn INTEGER, status_naprawy TEXT);
                 CREATE TABLE lista_formowania_historia_v2(produkt_id INTEGER, production_stage TEXT, prefix TEXT, sn INTEGER, czas TEXT);
                 INSERT INTO open_orders_sap(unique_id,item_index) VALUES ('198-30387-127','P');
                 INSERT INTO sap_mes_relation(item_index) VALUES ('P'),('P');
@@ -36,6 +37,8 @@ class ProductionSerialTests(unittest.TestCase):
                     (6,'198-30387-127','SK',7697,13);
             ''')
             db.execute("ALTER TABLE lista_formowania_sn ADD COLUMN canceled INTEGER DEFAULT 0")
+            db.execute("ALTER TABLE lista_formowania_historia_v2 ADD COLUMN id INTEGER")
+            db.execute("UPDATE lista_formowania_historia_v2 SET id = rowid")
             db.row_factory = sqlite3.Row
             db.execute("UPDATE lista_formowania_sn SET canceled = 1 WHERE sn = 7697")
             rows = db.execute(sql).fetchall()
@@ -54,6 +57,8 @@ class ProductionSerialTests(unittest.TestCase):
                 db.execute('CREATE TABLE ' + table + '(' + ','.join(f + ' TEXT' for f in fields) + ')')
             db.executescript('''
                 CREATE TABLE lista_formowania_sn(id INTEGER, mes_po_id TEXT, prefix TEXT, sn INTEGER, produkt_id INTEGER);
+                CREATE TABLE lista_formowania_naprawy(prefix TEXT, sn INTEGER, status_naprawy TEXT);
+                INSERT INTO lista_formowania_naprawy VALUES ('X',101,'active'),('X',101,'active'),('X',102,'incative'),('OTHER',102,'active');
                 CREATE TABLE lista_formowania_historia_v2(produkt_id INTEGER, production_stage TEXT, prefix TEXT, sn INTEGER);
                 INSERT INTO open_orders_sap(unique_id,item_index,data_prod) VALUES ('A','P','2026-10-21'),('B','P','2026-10-21');
                 INSERT INTO sap_mes_relation(item_index) VALUES ('P');
@@ -70,12 +75,16 @@ class ProductionSerialTests(unittest.TestCase):
                     (10,'casted','OTHER',102,'2026-10-22 14:00:00');
             ''')
             db.execute("ALTER TABLE lista_formowania_sn ADD COLUMN canceled INTEGER DEFAULT 0")
+            db.execute("ALTER TABLE lista_formowania_historia_v2 ADD COLUMN id INTEGER")
+            db.execute("UPDATE lista_formowania_historia_v2 SET id = rowid")
             db.row_factory = sqlite3.Row
             rows = db.execute(sql).fetchall()
         self.assertEqual(len(rows), 3)
         self.assertEqual({(r['unique_id'], r['assigned_sn']) for r in rows},
                          {('A', 101), ('A', 102), ('B', None)})
         self.assertEqual({r['assigned_sn']:r['has_formed_history'] for r in rows},
+                         {101:1,102:0,None:0})
+        self.assertEqual({r['assigned_sn']:r['has_active_repair'] for r in rows},
                          {101:1,102:0,None:0})
         self.assertEqual({r['assigned_sn']:r['has_knockout_history'] for r in rows},
                          {101:0,102:1,None:0})

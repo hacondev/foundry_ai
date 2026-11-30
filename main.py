@@ -3913,6 +3913,77 @@ def legacy_forming():
 @login_required(mode='biuro')
 @ip_required('192.168.1.0/24', '192.168.170.0/24', '192.168.130.0/24')
 def forming():
+    if request.method == 'POST' and 'repair_serial_id' in request.form:
+        serial_id = request.form.get('repair_serial_id', type=int)
+        ending_repair = 'end_repair_id' in request.form
+        repair_id = request.form.get('end_repair_id', type=int)
+        operation = request.form.get('repair_operation')
+        repair_stages = {
+            'szlifowanie': 'naprawa_szlif',
+            'obróbka mechaniczna': 'naprawa_mech',
+            'malowanie': 'naprawa_mal',
+            'kontrola jakości': 'naprawa_qa',
+        }
+        if not serial_id or (ending_repair and not repair_id):
+            abort(400, description='Wybierz odlew i naprawę.')
+        if not ending_repair and operation not in repair_stages:
+            abort(400, description='Wybierz odlew i operację naprawy.')
+
+        # produkt_id identifies the physical form shown as System ID in Quality.
+        cursor = mysql.new_cursor()
+        connection = mysql.connection
+        try:
+            if ending_repair:
+                cursor.execute("""
+                    UPDATE lista_formowania_naprawy
+                    SET status_naprawy = 'incative'
+                    WHERE id = %s AND status_naprawy = 'active'
+                      AND EXISTS (
+                          SELECT 1 FROM lista_formowania_sn s
+                          WHERE s.id = %s AND COALESCE(s.canceled, 0) <> 1
+                            AND s.sn = lista_formowania_naprawy.sn
+                            AND COALESCE(s.prefix, '') = COALESCE(lista_formowania_naprawy.prefix, '')
+                      )
+                """, (repair_id, serial_id))
+                changed = cursor.rowcount == 1
+                stage = 'koniec_naprawy'
+                message = ('Zakończono naprawę odlewu.' if changed
+                           else 'Nie znaleziono aktywnej naprawy dla tego S/N.')
+            else:
+                cursor.execute("""
+                    INSERT INTO lista_formowania_naprawy
+                        (form_id, prefix, sn, naprawa, status_naprawy, operator)
+                    SELECT s.produkt_id, s.prefix, s.sn, %s, 'active', %s
+                    FROM lista_formowania_sn s
+                    WHERE s.id = %s AND s.sn IS NOT NULL AND s.produkt_id > 0
+                      AND COALESCE(s.canceled, 0) <> 1
+                """, (operation, g.user.username, serial_id))
+                changed = cursor.rowcount == 1
+                repair_id = cursor.lastrowid
+                stage = repair_stages[operation]
+                message = ('Zapisano naprawę odlewu.' if changed
+                           else 'Nie znaleziono aktywnego S/N z numerem formy.')
+            if changed:
+                cursor.execute("""
+                    INSERT INTO lista_formowania_historia_v2
+                        (produkt_id, sn, prefix, production_stage, operator)
+                    SELECT form_id, sn, prefix, %s, %s
+                    FROM lista_formowania_naprawy
+                    WHERE id = %s
+                """, (stage, g.user.username, repair_id))
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            cursor.close()
+
+        flash(message)
+        filters = {key: request.args[key] for key in (
+            'min_date', 'max_date', 'include_undated', 'show_all_records'
+        ) if key in request.args}
+        return redirect(url_for('forming', tab='production-orders', **filters), code=303)
+
     query1="""
         SELECT
             *
@@ -3960,8 +4031,23 @@ def forming():
 
     date_minus, date_plus = get_shifted_dates(7, 30)
     # sql = f"SELECT DISTINCT tab1.unique_id, tab1.nr_oferty, tab1.nr_dok, tab1.obj_type, tab1.nr_zam_klienta, tab1.kod_ph, tab1.ph, tab1.item_index, tab1.grupa_t, tab1.opis_nazwa, tab1.obca, tab1.ilosc, tab1.waga_jedn, tab1.waga_calk, tab1.nr_kat, tab1.nr_rys, tab1.nr_bud, tab1.nr_poz, tab1.nr_still, tab1.nr_seq, tab1.tyg_wysylki, tab1.tyg_wypr, tab1.data_dokakt, tab1.data_dostawy, tab1.data_wysylki, tab1.data_prod, tab1.data_mal, tab1.data_obr, tab1.data_szlif, tab1.data_wybij, tab1.data_form, tab1.updated_at, tab2.index_odlew, tab2.nazwa_odlew FROM open_orders_sap tab1 JOIN sap_mes_relation tab2 ON tab1.item_index = tab2.item_index WHERE data_prod BETWEEN '{date_minus}' AND '{date_plus}' ORDER BY tab1.data_prod DESC"
-    return render_template("forming.html", items=nowe, products=query2, repeated=repeated,
-                           **get_production_orders_context())
+    context = get_production_orders_context()
+    active_orders = [item for item in context['production_orders'] if item['has_active_repair']]
+    if active_orders:
+        repairs_by_serial = {}
+        for repair in query_db("""
+            SELECT id, prefix, sn, naprawa
+            FROM lista_formowania_naprawy
+            WHERE status_naprawy = 'active'
+            ORDER BY id
+        """):
+            key = ((repair['prefix'] or '').strip().casefold(), repair['sn'])
+            repairs_by_serial.setdefault(key, []).append({'id': repair['id'], 'naprawa': repair['naprawa']})
+        for item in active_orders:
+            key = ((item['assigned_prefix'] or '').strip().casefold(), item['assigned_sn'])
+            item['active_repairs'] = repairs_by_serial.get(key, [])
+            item['has_active_repair'] = bool(item['active_repairs'])
+    return render_template("forming.html", items=nowe, products=query2, repeated=repeated, **context)
 
 def get_production_orders_context():
     today = datetime.date.today()
@@ -3978,7 +4064,7 @@ def get_production_orders_context():
     except (ValueError, OverflowError):
         abort(400, description='Nieprawidłowy zakres dat formowania.')
     # Rank before date filtering so each order row keeps the same serial.
-    sql = f"SELECT tab1.id AS production_order_id, tab1.unique_id, tab1.nr_oferty, tab1.nr_dok, tab1.obj_type, tab1.nr_zam_klienta, tab1.kod_ph, tab1.ph, tab1.item_index, tab1.grupa_t, tab1.opis_nazwa, tab1.obca, tab1.ilosc, tab1.waga_jedn, tab1.waga_calk, tab1.nr_kat, tab1.nr_rys, tab1.nr_bud, tab1.nr_poz, tab1.nr_still, tab1.nr_seq, tab1.tyg_wysylki, tab1.tyg_wypr, tab1.data_dokakt, tab1.data_dostawy, tab1.data_wysylki, tab1.data_prod, tab1.data_mal, tab1.data_obr, tab1.data_szlif, tab1.data_wybij, tab1.data_form, tab1.updated_at, tab2.index_odlew, tab2.nazwa_odlew, sn.id AS assigned_serial_id, sn.prefix AS assigned_prefix, sn.sn AS assigned_sn, EXISTS (SELECT 1 FROM lista_formowania_historia_v2 history WHERE history.produkt_id = sn.produkt_id AND history.production_stage = 'formed' AND (history.sn IS NULL OR (history.sn = sn.sn AND history.prefix = sn.prefix))) AS has_formed_history, EXISTS (SELECT 1 FROM lista_formowania_historia_v2 history WHERE history.produkt_id = sn.produkt_id AND history.production_stage = 'knockout' AND (history.sn IS NULL OR (history.sn = sn.sn AND history.prefix = sn.prefix))) AS has_knockout_history, EXISTS (SELECT 1 FROM lista_formowania_historia_v2 history WHERE history.produkt_id = sn.produkt_id AND history.production_stage IN ('grinding', 'grinding-repaired') AND (history.sn IS NULL OR (history.sn = sn.sn AND history.prefix = sn.prefix))) AS has_grinding_history, EXISTS (SELECT 1 FROM lista_formowania_historia_v2 history WHERE history.produkt_id = sn.produkt_id AND history.production_stage IN ('qa_ok', 'qa_nok') AND (history.sn IS NULL OR (history.sn = sn.sn AND history.prefix = sn.prefix))) AS has_qa_history, COALESCE((SELECT history.production_stage IN ('shipment', 'shimpment') FROM lista_formowania_historia_v2 history WHERE history.produkt_id = sn.produkt_id AND history.production_stage IN ('shipment', 'shimpment', 'shimpment-removed', 'shipment-removed') AND (history.sn IS NULL OR (history.sn = sn.sn AND history.prefix = sn.prefix)) ORDER BY history.id DESC LIMIT 1), 0) AS has_shipment_history, (SELECT MAX(history.czas) FROM lista_formowania_historia_v2 history WHERE history.produkt_id = sn.produkt_id AND history.production_stage = 'casted' AND (history.sn IS NULL OR (history.sn = sn.sn AND history.prefix = sn.prefix))) AS data_zalania FROM (SELECT orders.*, ROW_NUMBER() OVER (PARTITION BY unique_id ORDER BY id) AS serial_position FROM open_orders_sap orders) tab1 LEFT JOIN (SELECT relation.*, ROW_NUMBER() OVER (PARTITION BY item_index ORDER BY index_odlew, nazwa_odlew) AS relation_position FROM sap_mes_relation relation) tab2 ON tab1.item_index = tab2.item_index AND tab2.relation_position = 1 LEFT JOIN (SELECT serials.*, ROW_NUMBER() OVER (PARTITION BY mes_po_id ORDER BY id) AS serial_position FROM lista_formowania_sn serials WHERE serials.sn IS NOT NULL AND COALESCE(serials.canceled, 0) <> 1) sn ON sn.mes_po_id = tab1.unique_id AND (sn.serial_position = tab1.serial_position OR (sn.serial_position > tab1.serial_position AND tab1.serial_position = (SELECT COUNT(*) FROM open_orders_sap matching WHERE matching.unique_id = tab1.unique_id))) ORDER BY tab1.data_prod DESC"
+    sql = f"SELECT tab1.id AS production_order_id, tab1.unique_id, tab1.nr_oferty, tab1.nr_dok, tab1.obj_type, tab1.nr_zam_klienta, tab1.kod_ph, tab1.ph, tab1.item_index, tab1.grupa_t, tab1.opis_nazwa, tab1.obca, tab1.ilosc, tab1.waga_jedn, tab1.waga_calk, tab1.nr_kat, tab1.nr_rys, tab1.nr_bud, tab1.nr_poz, tab1.nr_still, tab1.nr_seq, tab1.tyg_wysylki, tab1.tyg_wypr, tab1.data_dokakt, tab1.data_dostawy, tab1.data_wysylki, tab1.data_prod, tab1.data_mal, tab1.data_obr, tab1.data_szlif, tab1.data_wybij, tab1.data_form, tab1.updated_at, tab2.index_odlew, tab2.nazwa_odlew, sn.id AS assigned_serial_id, sn.produkt_id AS assigned_form_id, sn.prefix AS assigned_prefix, sn.sn AS assigned_sn, EXISTS (SELECT 1 FROM lista_formowania_naprawy repair WHERE repair.sn = sn.sn AND COALESCE(repair.prefix, '') = COALESCE(sn.prefix, '') AND repair.status_naprawy = 'active') AS has_active_repair, EXISTS (SELECT 1 FROM lista_formowania_historia_v2 history WHERE history.produkt_id = sn.produkt_id AND history.production_stage = 'formed' AND (history.sn IS NULL OR (history.sn = sn.sn AND history.prefix = sn.prefix))) AS has_formed_history, EXISTS (SELECT 1 FROM lista_formowania_historia_v2 history WHERE history.produkt_id = sn.produkt_id AND history.production_stage = 'knockout' AND (history.sn IS NULL OR (history.sn = sn.sn AND history.prefix = sn.prefix))) AS has_knockout_history, EXISTS (SELECT 1 FROM lista_formowania_historia_v2 history WHERE history.produkt_id = sn.produkt_id AND history.production_stage IN ('grinding', 'grinding-repaired') AND (history.sn IS NULL OR (history.sn = sn.sn AND history.prefix = sn.prefix))) AS has_grinding_history, EXISTS (SELECT 1 FROM lista_formowania_historia_v2 history WHERE history.produkt_id = sn.produkt_id AND history.production_stage IN ('qa_ok', 'qa_nok') AND (history.sn IS NULL OR (history.sn = sn.sn AND history.prefix = sn.prefix))) AS has_qa_history, COALESCE((SELECT history.production_stage IN ('shipment', 'shimpment') FROM lista_formowania_historia_v2 history WHERE history.produkt_id = sn.produkt_id AND history.production_stage IN ('shipment', 'shimpment', 'shimpment-removed', 'shipment-removed') AND (history.sn IS NULL OR (history.sn = sn.sn AND history.prefix = sn.prefix)) ORDER BY history.id DESC LIMIT 1), 0) AS has_shipment_history, (SELECT MAX(history.czas) FROM lista_formowania_historia_v2 history WHERE history.produkt_id = sn.produkt_id AND history.production_stage = 'casted' AND (history.sn IS NULL OR (history.sn = sn.sn AND history.prefix = sn.prefix))) AS data_zalania FROM (SELECT orders.*, ROW_NUMBER() OVER (PARTITION BY unique_id ORDER BY id) AS serial_position FROM open_orders_sap orders) tab1 LEFT JOIN (SELECT relation.*, ROW_NUMBER() OVER (PARTITION BY item_index ORDER BY index_odlew, nazwa_odlew) AS relation_position FROM sap_mes_relation relation) tab2 ON tab1.item_index = tab2.item_index AND tab2.relation_position = 1 LEFT JOIN (SELECT serials.*, ROW_NUMBER() OVER (PARTITION BY mes_po_id ORDER BY id) AS serial_position FROM lista_formowania_sn serials WHERE serials.sn IS NOT NULL AND COALESCE(serials.canceled, 0) <> 1) sn ON sn.mes_po_id = tab1.unique_id AND (sn.serial_position = tab1.serial_position OR (sn.serial_position > tab1.serial_position AND tab1.serial_position = (SELECT COUNT(*) FROM open_orders_sap matching WHERE matching.unique_id = tab1.unique_id))) ORDER BY tab1.data_prod DESC"
     if not show_all_records:
         sql = sql.replace("SELECT tab1.id AS production_order_id, ", "SELECT DISTINCT ", 1)
     date_conditions, date_params = [], []
