@@ -11,6 +11,7 @@ WAREHOUSE_STATUSES = {
     'grinding': 'Oczyszczone',
     'qa_ok': 'Odebrane jakościowo — OK',
     'qa_nok': 'Odebrane jakościowo — NOK',
+    'repair': 'W naprawie',
     'shipment': 'Wysłane',
 }
 
@@ -26,6 +27,7 @@ WAREHOUSE_SERIALS = """
     FROM lista_formowania_sn
     WHERE sn IS NOT NULL AND CASE %s
         WHEN 'qa_nok' THEN (canceled IS NULL OR canceled = '0')
+        WHEN 'repair' THEN COALESCE(canceled, 0) <> 1
         WHEN 'formed' THEN COALESCE(canceled, 0) <> 1 AND COALESCE(param1, '0') = '0'
         WHEN 'cooling' THEN COALESCE(canceled, 0) <> 1 AND COALESCE(param1, '0') = '0'
         ELSE canceled = '0' END
@@ -101,6 +103,7 @@ grinding_castings AS (""" + WAREHOUSE_GRINDING_CASTINGS + """), serials AS (
                WHEN ch.event_id IS NULL THEN ch.form_stage
                WHEN h.production_stage IN ('shipment', 'shimpment') THEN 'shipment'
                WHEN h.production_stage IN ('cooling', 'cooling->knockout') THEN 'cooling'
+               WHEN SUBSTR(h.production_stage, 1, 8) = 'naprawa_' THEN 'repair'
                ELSE h.production_stage
            END AS stage_group
     FROM inventory_heads ch

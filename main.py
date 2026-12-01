@@ -1,6 +1,7 @@
 from flask import Flask, redirect, url_for, render_template, jsonify, request, g, session, flash, send_from_directory, abort, render_template_string
 from flask_mysql_connector import MySQL
 from mysql.connector import connect
+from contextlib import closing
 import datetime, json, os, hashlib, re
 from datetime import timedelta
 import pandas as pd
@@ -25,21 +26,21 @@ import ipaddress
 ####################################### Konfiguracja ##################################################
 #######################################################################################################
 
-# app = Flask(__name__)
-# app.config['MYSQL_HOST'] = '192.168.1.47'
-# app.config['MYSQL_PORT'] = '3307'
-# app.config['MYSQL_USER'] = 'plc'
-# app.config['MYSQL_PASSWORD'] = 'evJ2!5F6b@f'
-# app.config['MYSQL_DATABASE'] = 'tower_test'
-# app.secret_key = 'password74320'
-
 app = Flask(__name__)
-app.config['MYSQL_HOST'] = '192.168.1.107'
-app.config['MYSQL_PORT'] = '3306'
+app.config['MYSQL_HOST'] = '192.168.1.47'
+app.config['MYSQL_PORT'] = '3307'
 app.config['MYSQL_USER'] = 'plc'
 app.config['MYSQL_PASSWORD'] = 'evJ2!5F6b@f'
-app.config['MYSQL_DATABASE'] = 'tower'
+app.config['MYSQL_DATABASE'] = 'tower_test'
 app.secret_key = 'password74320'
+
+# app = Flask(__name__)
+# app.config['MYSQL_HOST'] = '192.168.1.107'
+# app.config['MYSQL_PORT'] = '3306'
+# app.config['MYSQL_USER'] = 'plc'
+# app.config['MYSQL_PASSWORD'] = 'evJ2!5F6b@f'
+# app.config['MYSQL_DATABASE'] = 'tower'
+# app.secret_key = 'password74320'
 
 # Upload pliku
 UPLOAD_FOLDER = 'uploads'
@@ -3722,38 +3723,19 @@ def timedelta_to_mysql_time(value):
     return None
 
 def save_open_orders_mes_to_mysql(from_date, to_date):
-    # -------------------------
-    # MSSQL
-    # -------------------------
-    mssql_conn = get_mssql_connection()
-    cur = mssql_conn.cursor()
+    with closing(get_mssql_connection()) as mssql_conn, closing(mssql_conn.cursor()) as cur:
+        cur.execute("""
+            EXEC dbo.OpenOrdersMES
+                @FromDate = ?,
+                @ToDate = ?,
+                @LinePerUnit = 1;
+        """, from_date, to_date)
 
-    cur.execute("""
-        EXEC dbo.OpenOrdersMES
-            @FromDate = ?,
-            @ToDate = ?,
-            @LinePerUnit = 1;
-    """, from_date, to_date)
+        while cur.description is None:
+            if not cur.nextset():
+                raise RuntimeError("Procedura OpenOrdersMES nie zwróciła danych")
 
-    while cur.description is None:
-        if not cur.nextset():
-            raise RuntimeError("Procedura OpenOrdersMES nie zwróciła danych")
-
-    rows = cur.fetchall()
-
-    columns = [col[0] for col in cur.description]
-
-    # df = pd.DataFrame(
-    #     [tuple(row) for row in rows],
-    #     columns=columns
-    # )
-
-    # -------------------------
-    # MySQL
-    # -------------------------
-
-    conn = mysql.connection
-    mysql_cursor = conn.cursor()
+        rows = cur.fetchall()
 
     sql = """
         INSERT INTO open_orders_sap (
@@ -3800,27 +3782,43 @@ def save_open_orders_mes_to_mysql(from_date, to_date):
         )
     """
 
-    data = [tuple(row) for row in rows]
-
+    conn = mysql.connection
     try:
-        mysql_cursor.execute("DELETE FROM open_orders_sap")
+        with closing(conn.cursor()) as mysql_cursor:
+            mysql_cursor.execute("SELECT @@SESSION.max_allowed_packet")
+            packet_limit = int(mysql_cursor.fetchone()[0])
+            batch_limit = min(packet_limit, 1024 * 1024)
+            # Reserve space for the INSERT text and the protocol header.
+            insert_size = len(sql.encode('utf-8')) + 16
+            batch = []
+            batch_size = insert_size
 
-        mysql_cursor.executemany(sql, data)
+            conn.start_transaction()
+            mysql_cursor.execute("DELETE FROM open_orders_sap")
+            for row in rows:
+                values = tuple(row)
+                # Escaping can double the encoded size. Allow for quotes and separators.
+                row_size = 4 + sum(4 + 2 * len(str(value).encode('utf-8')) for value in values)
+                if insert_size + row_size >= packet_limit:
+                    raise ValueError("Rekord OpenOrdersMES przekracza budżet pakietu MySQL")
+                if batch and batch_size + row_size >= batch_limit:
+                    mysql_cursor.executemany(sql, batch)
+                    batch = []
+                    batch_size = insert_size
+                batch.append(values)
+                batch_size += row_size
+            if batch:
+                mysql_cursor.executemany(sql, batch)
 
         conn.commit()
-
-        print(f"Zapisano {len(data)} rekordów do open_orders_sap")
-
-    except Exception as e:
-        conn.rollback()
-        print(f"Błąd MySQL: {e}")
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            app.logger.exception("Nie udało się wycofać importu OpenOrdersMES")
         raise
 
-    finally:
-        mysql_cursor.close()
-        cur.close()
-        mssql_conn.close()
-
+    app.logger.info("Zapisano %s rekordów do open_orders_sap", len(rows))
     return True
 
 def get_shifted_dates(prev, next):

@@ -237,6 +237,20 @@ class WarehouseTests(unittest.TestCase):
         self.event(1,'assembled')  # A later form-wide event supersedes older per-casting entries.
         self.assertEqual([r['production_stage'] for r in self.rows('assembled')],['assembled'])
 
+    def test_repair_uses_latest_history_status_per_casting(self):
+        self.casting(1)
+        self.db.execute("UPDATE lista_formowania_sn SET canceled = NULL WHERE id = 1")
+        self.db.execute("INSERT INTO lista_formowania_sn VALUES (2,1,'LT',124,'ORDER-1',0,'0')")
+        self.db.execute("INSERT INTO lista_formowania_sn VALUES (3,1,'LT',125,'ORDER-1',0,'0')")
+        self.event(1, 'naprawa_szlif', 123, 'LT')
+        self.event(1, 'naprawa_mech', 124, 'LT')
+        self.event(1, 'koniec_naprawy', 124, 'LT')
+        self.event(1, 'naprawaXmal', 125, 'LT')
+
+        self.assertEqual([(row['sn'], row['production_stage']) for row in self.rows('repair')],
+                         [(123, 'naprawa_szlif')])
+        self.assertEqual(load_warehouse_summary(self.cursor, 'repair', '')[0]['quantity'], 1)
+
     def test_canceled_removed_and_duplicate_serial_records_do_not_inflate_inventory(self):
         for form_id in (1,2,3):
             self.casting(form_id)
@@ -304,7 +318,8 @@ class WarehouseTests(unittest.TestCase):
                                statuses=WAREHOUSE_STATUSES,first=1,last=0,session={'user':'tester'},
                                url_for=lambda endpoint,**params: '/'+endpoint)
         self.assertIn('Brak odlewów',html)
-        self.assertEqual(html.count('<option '),9)
+        self.assertEqual(html.count('<option '),10)
+        self.assertIn('<option value="repair">W naprawie</option>', html)
         self.assertIn('Magazyn',html)
         self.assertIn('paging: false',html)
         self.assertIn('aria-label="Strony magazynu"',html)
@@ -606,7 +621,7 @@ class WarehouseTests(unittest.TestCase):
         self.assertNotIn('starszy wpis', grinding_html)
         self.assertNotIn('pomijany wpis', grinding_html)
         self.assertIn('LT-900', client.get('/warehouse?status=grinding&q=LT-900').get_data(as_text=True))
-        for visible_status in ('assembled', 'casted', 'knockout', 'grinding', 'qa_received', 'shipment'):
+        for visible_status in ('assembled', 'casted', 'knockout', 'grinding', 'qa_received', 'repair', 'shipment'):
             self.assertIn(f'<option value="{visible_status}"', default_html)
             self.assertEqual(client.get('/warehouse', query_string={'status': visible_status}).status_code, 200)
         for removed_status in ('formed', 'cooling', 'qa_ok', 'qa_nok'):
