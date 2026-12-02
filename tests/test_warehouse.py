@@ -54,6 +54,9 @@ class WarehouseTests(unittest.TestCase):
                 zmodyfikowane_przez TEXT, data_ostatniej_modyfikacji TEXT);
             CREATE TABLE produkty(produkt_id INTEGER, customer TEXT, sztuk INTEGER, waga_zeliwa NUMERIC);
             CREATE TABLE defects(id INTEGER PRIMARY KEY, form_id INTEGER, sn INTEGER, decyzja TEXT);
+            CREATE TABLE lista_formowania_naprawy(
+                id INTEGER PRIMARY KEY, form_id INTEGER, prefix TEXT, sn INTEGER,
+                status_naprawy TEXT, miejsce_naprawy TEXT);
             CREATE TABLE grinding(id INTEGER PRIMARY KEY, item_id INTEGER, prefix TEXT,
                 sn INTEGER, waga_zeliwa NUMERIC, czas TEXT, operator TEXT, mode TEXT);
             INSERT INTO produkty VALUES (123,'Liebherr',2,125.5);
@@ -246,10 +249,20 @@ class WarehouseTests(unittest.TestCase):
         self.event(1, 'naprawa_mech', 124, 'LT')
         self.event(1, 'koniec_naprawy', 124, 'LT')
         self.event(1, 'naprawaXmal', 125, 'LT')
+        self.db.executescript("""
+            INSERT INTO lista_formowania_naprawy VALUES
+                (1,1,'LT',123,'active','odlewnia'),
+                (2,1,'LT',123,'active','szlifiernia'),
+                (3,1,'LT',123,'incative','malarnia'),
+                (4,1,'OTHER',123,'active','spawalnia'),
+                (5,2,'LT',123,'active','obróbka CNC');
+        """)
 
-        self.assertEqual([(row['sn'], row['production_stage']) for row in self.rows('repair')],
-                         [(123, 'naprawa_szlif')])
+        self.assertEqual([(row['sn'], row['production_stage'], row['miejsce_naprawy'])
+                          for row in self.rows('repair')], [(123, 'naprawa_szlif', 'szlifiernia')])
         self.assertEqual(load_warehouse_summary(self.cursor, 'repair', '')[0]['quantity'], 1)
+        self.db.execute("UPDATE lista_formowania_naprawy SET status_naprawy = 'incative' WHERE id < 3")
+        self.assertIsNone(self.rows('repair')[0]['miejsce_naprawy'])
 
     def test_canceled_removed_and_duplicate_serial_records_do_not_inflate_inventory(self):
         for form_id in (1,2,3):
@@ -624,6 +637,12 @@ class WarehouseTests(unittest.TestCase):
         for visible_status in ('assembled', 'casted', 'knockout', 'grinding', 'qa_received', 'repair', 'shipment'):
             self.assertIn(f'<option value="{visible_status}"', default_html)
             self.assertEqual(client.get('/warehouse', query_string={'status': visible_status}).status_code, 200)
+        self.event(106, 'naprawa_szlif', 106, 'LT')
+        self.db.execute("INSERT INTO lista_formowania_naprawy VALUES (1,106,'LT',106,'active','szlifiernia')")
+        repair_html = client.get('/warehouse?status=repair').get_data(as_text=True)
+        self.assertIn('<th>Miejsce naprawy</th>', repair_html)
+        self.assertIn('<td>szlifiernia</td>', repair_html)
+        self.assertNotIn('<th>Miejsce naprawy</th>', default_html)
         for removed_status in ('formed', 'cooling', 'qa_ok', 'qa_nok'):
             self.assertNotIn(f'<option value="{removed_status}"', default_html)
         self.assertEqual(client.get('/warehouse?page=0').status_code,400)

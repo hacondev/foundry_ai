@@ -187,9 +187,9 @@ def load_warehouse(cursor, status='formed', search='', *, page=1):
         raise ValueError('Nieprawidłowy etap magazynu.')
     if page is not None and (not isinstance(page, int) or page < 1):
         raise ValueError('Nieprawidłowy numer strony.')
-    quality_result = ''
+    stage_column = ''
     if status in ('qa_ok', 'qa_nok'):
-        quality_result = """
+        stage_column = """
             CASE WHEN (
                 SELECT LOWER(TRIM(d.decyzja)) FROM defects d
                 WHERE d.form_id = current_events.form_id AND d.sn = current_events.sn
@@ -198,11 +198,21 @@ def load_warehouse(cursor, status='formed', search='', *, page=1):
             WHEN production_stage = 'qa_ok' THEN 'OK'
             ELSE 'NOK' END AS quality_result,
         """
+    elif status == 'repair':
+        stage_column = """
+            (
+                SELECT r.miejsce_naprawy FROM lista_formowania_naprawy r
+                WHERE r.form_id = current_events.form_id AND r.sn = current_events.sn
+                  AND COALESCE(r.prefix, '') = COALESCE(current_events.prefix, '')
+                  AND r.status_naprawy = 'active'
+                ORDER BY r.id DESC LIMIT 1
+            ) AS miejsce_naprawy,
+        """
     sql = WAREHOUSE_CTE + f"""
         SELECT serial_id, form_id, prefix, sn, mes_po_id, nazwa_produktu, alias,
                trail, repeated, customer, stage_group, production_stage, czas, operator,
                casting_quantity, weight_kg, unit_weight_kg,
-               {quality_result}
+               {stage_column}
                COUNT(*) OVER () AS total_count
     """ + WAREHOUSE_FILTER + """
         ORDER BY CASE WHEN event_id IS NULL THEN czas END DESC,

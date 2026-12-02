@@ -1134,14 +1134,21 @@
                 <p id="production-order-repair-empty" class="text-muted">Brak aktywnych napraw.</p>
                 <ul id="production-order-active-repairs" class="list-group mb-3" hidden></ul>
                 <input type="hidden" name="repair_serial_id" id="production-order-repair-serial-id">
-                <div id="production-order-repair-operation-field">
-                  <label for="production-order-repair-operation">Operacja</label>
+                <div id="production-order-repair-fields">
+                  <label for="production-order-repair-operation">Operacja <span class="text-danger" aria-hidden="true">*</span></label>
                   <select class="form-control" id="production-order-repair-operation" name="repair_operation" required>
                     <option value="" selected disabled>Wybierz operację</option>
                     <option value="szlifowanie">Szlifowanie</option>
                     <option value="obróbka mechaniczna">Obróbka mechaniczna</option>
                     <option value="malowanie">Malowanie</option>
                     <option value="kontrola jakości">Kontrola jakości</option>
+                  </select>
+                  <label class="mt-3" for="production-order-repair-location">Miejsce naprawy <span class="text-danger" aria-hidden="true">*</span></label>
+                  <select class="form-control" id="production-order-repair-location" name="repair_location" required>
+                    <option value="" selected disabled>Wybierz miejsce naprawy</option>
+                    {% for location in repair_locations %}
+                    <option value="{{ location }}">{{ location }}</option>
+                    {% endfor %}
                   </select>
                 </div>
               </div>
@@ -1352,13 +1359,17 @@ $(document).ready(function () {
         $('#production-order-end-repair-serial-id').val(this.dataset.repairSerialId);
         var repairs = JSON.parse(this.dataset.activeRepairs);
         var hasActiveRepairs = repairs.length > 0;
-        $('#production-order-repair-operation-field').prop('hidden', hasActiveRepairs);
-        $('#production-order-repair-operation').val('').prop('disabled', hasActiveRepairs);
+        $('#production-order-repair-fields').prop('hidden', hasActiveRepairs)
+            .find('select').val('').prop('disabled', hasActiveRepairs);
         $('#production-order-repair-save').prop({ hidden: hasActiveRepairs, disabled: hasActiveRepairs });
         $('#production-order-repair-empty').prop('hidden', hasActiveRepairs);
         activeRepairs.empty().prop('hidden', !hasActiveRepairs);
         repairs.forEach(function (repair) {
-            var label = $('<span>').text(repair.naprawa || 'Naprawa');
+            var label = $('<div>').text(repair.naprawa || 'Naprawa');
+            if (repair.miejsce_naprawy) {
+                $('<small class="d-block text-muted">').text('Miejsce naprawy: ' + repair.miejsce_naprawy)
+                    .appendTo(label);
+            }
             var button = $('<button>', {
                 type: 'submit',
                 form: 'production-order-end-repair',

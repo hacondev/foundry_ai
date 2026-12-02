@@ -3911,11 +3911,13 @@ def legacy_forming():
 @login_required(mode='biuro')
 @ip_required('192.168.1.0/24', '192.168.170.0/24', '192.168.130.0/24')
 def forming():
+    repair_locations = ('odlewnia', 'szlifiernia', 'spawalnia', 'obróbka CNC', 'malarnia')
     if request.method == 'POST' and 'repair_serial_id' in request.form:
         serial_id = request.form.get('repair_serial_id', type=int)
         ending_repair = 'end_repair_id' in request.form
         repair_id = request.form.get('end_repair_id', type=int)
         operation = request.form.get('repair_operation')
+        location = request.form.get('repair_location')
         repair_stages = {
             'szlifowanie': 'naprawa_szlif',
             'obróbka mechaniczna': 'naprawa_mech',
@@ -3926,6 +3928,8 @@ def forming():
             abort(400, description='Wybierz odlew i naprawę.')
         if not ending_repair and operation not in repair_stages:
             abort(400, description='Wybierz odlew i operację naprawy.')
+        if not ending_repair and location not in repair_locations:
+            abort(400, description='Wybierz miejsce naprawy.')
 
         # produkt_id identifies the physical form shown as System ID in Quality.
         cursor = mysql.new_cursor()
@@ -3950,12 +3954,12 @@ def forming():
             else:
                 cursor.execute("""
                     INSERT INTO lista_formowania_naprawy
-                        (form_id, prefix, sn, naprawa, status_naprawy, operator)
-                    SELECT s.produkt_id, s.prefix, s.sn, %s, 'active', %s
+                        (form_id, prefix, sn, naprawa, miejsce_naprawy, status_naprawy, operator)
+                    SELECT s.produkt_id, s.prefix, s.sn, %s, %s, 'active', %s
                     FROM lista_formowania_sn s
                     WHERE s.id = %s AND s.sn IS NOT NULL AND s.produkt_id > 0
                       AND COALESCE(s.canceled, 0) <> 1
-                """, (operation, g.user.username, serial_id))
+                """, (operation, location, g.user.username, serial_id))
                 changed = cursor.rowcount == 1
                 repair_id = cursor.lastrowid
                 stage = repair_stages[operation]
@@ -4034,18 +4038,21 @@ def forming():
     if active_orders:
         repairs_by_serial = {}
         for repair in query_db("""
-            SELECT id, prefix, sn, naprawa
+            SELECT id, prefix, sn, naprawa, miejsce_naprawy
             FROM lista_formowania_naprawy
             WHERE status_naprawy = 'active'
             ORDER BY id
         """):
             key = ((repair['prefix'] or '').strip().casefold(), repair['sn'])
-            repairs_by_serial.setdefault(key, []).append({'id': repair['id'], 'naprawa': repair['naprawa']})
+            repairs_by_serial.setdefault(key, []).append({
+                'id': repair['id'], 'naprawa': repair['naprawa'], 'miejsce_naprawy': repair['miejsce_naprawy'],
+            })
         for item in active_orders:
             key = ((item['assigned_prefix'] or '').strip().casefold(), item['assigned_sn'])
             item['active_repairs'] = repairs_by_serial.get(key, [])
             item['has_active_repair'] = bool(item['active_repairs'])
-    return render_template("forming.html", items=nowe, products=query2, repeated=repeated, **context)
+    return render_template("forming.html", items=nowe, products=query2, repeated=repeated,
+                           repair_locations=repair_locations, **context)
 
 def get_production_orders_context():
     today = datetime.date.today()
