@@ -3911,80 +3911,8 @@ def legacy_forming():
 @login_required(mode='biuro')
 @ip_required('192.168.1.0/24', '192.168.170.0/24', '192.168.130.0/24')
 def forming():
-    repair_locations = ('odlewnia', 'szlifiernia', 'spawalnia', 'obróbka CNC', 'malarnia')
     if request.method == 'POST' and 'repair_serial_id' in request.form:
-        serial_id = request.form.get('repair_serial_id', type=int)
-        ending_repair = 'end_repair_id' in request.form
-        repair_id = request.form.get('end_repair_id', type=int)
-        operation = request.form.get('repair_operation')
-        location = request.form.get('repair_location')
-        repair_stages = {
-            'szlifowanie': 'naprawa_szlif',
-            'obróbka mechaniczna': 'naprawa_mech',
-            'malowanie': 'naprawa_mal',
-            'kontrola jakości': 'naprawa_qa',
-        }
-        if not serial_id or (ending_repair and not repair_id):
-            abort(400, description='Wybierz odlew i naprawę.')
-        if not ending_repair and operation not in repair_stages:
-            abort(400, description='Wybierz odlew i operację naprawy.')
-        if not ending_repair and location not in repair_locations:
-            abort(400, description='Wybierz miejsce naprawy.')
-
-        # produkt_id identifies the physical form shown as System ID in Quality.
-        cursor = mysql.new_cursor()
-        connection = mysql.connection
-        try:
-            if ending_repair:
-                cursor.execute("""
-                    UPDATE lista_formowania_naprawy
-                    SET status_naprawy = 'incative'
-                    WHERE id = %s AND status_naprawy = 'active'
-                      AND EXISTS (
-                          SELECT 1 FROM lista_formowania_sn s
-                          WHERE s.id = %s AND COALESCE(s.canceled, 0) <> 1
-                            AND s.sn = lista_formowania_naprawy.sn
-                            AND COALESCE(s.prefix, '') = COALESCE(lista_formowania_naprawy.prefix, '')
-                      )
-                """, (repair_id, serial_id))
-                changed = cursor.rowcount == 1
-                stage = 'koniec_naprawy'
-                message = ('Zakończono naprawę odlewu.' if changed
-                           else 'Nie znaleziono aktywnej naprawy dla tego S/N.')
-            else:
-                cursor.execute("""
-                    INSERT INTO lista_formowania_naprawy
-                        (form_id, prefix, sn, naprawa, miejsce_naprawy, status_naprawy, operator)
-                    SELECT s.produkt_id, s.prefix, s.sn, %s, %s, 'active', %s
-                    FROM lista_formowania_sn s
-                    WHERE s.id = %s AND s.sn IS NOT NULL AND s.produkt_id > 0
-                      AND COALESCE(s.canceled, 0) <> 1
-                """, (operation, location, g.user.username, serial_id))
-                changed = cursor.rowcount == 1
-                repair_id = cursor.lastrowid
-                stage = repair_stages[operation]
-                message = ('Zapisano naprawę odlewu.' if changed
-                           else 'Nie znaleziono aktywnego S/N z numerem formy.')
-            if changed:
-                cursor.execute("""
-                    INSERT INTO lista_formowania_historia_v2
-                        (produkt_id, sn, prefix, production_stage, operator)
-                    SELECT form_id, sn, prefix, %s, %s
-                    FROM lista_formowania_naprawy
-                    WHERE id = %s
-                """, (stage, g.user.username, repair_id))
-            connection.commit()
-        except Exception:
-            connection.rollback()
-            raise
-        finally:
-            cursor.close()
-
-        flash(message)
-        filters = {key: request.args[key] for key in (
-            'min_date', 'max_date', 'include_undated', 'show_all_records'
-        ) if key in request.args}
-        return redirect(url_for('forming', tab='production-orders', **filters), code=303)
+        return save_production_order_repair('forming', tab='production-orders')
 
     query1="""
         SELECT
@@ -4034,7 +3962,13 @@ def forming():
     date_minus, date_plus = get_shifted_dates(7, 30)
     # sql = f"SELECT DISTINCT tab1.unique_id, tab1.nr_oferty, tab1.nr_dok, tab1.obj_type, tab1.nr_zam_klienta, tab1.kod_ph, tab1.ph, tab1.item_index, tab1.grupa_t, tab1.opis_nazwa, tab1.obca, tab1.ilosc, tab1.waga_jedn, tab1.waga_calk, tab1.nr_kat, tab1.nr_rys, tab1.nr_bud, tab1.nr_poz, tab1.nr_still, tab1.nr_seq, tab1.tyg_wysylki, tab1.tyg_wypr, tab1.data_dokakt, tab1.data_dostawy, tab1.data_wysylki, tab1.data_prod, tab1.data_mal, tab1.data_obr, tab1.data_szlif, tab1.data_wybij, tab1.data_form, tab1.updated_at, tab2.index_odlew, tab2.nazwa_odlew FROM open_orders_sap tab1 JOIN sap_mes_relation tab2 ON tab1.item_index = tab2.item_index WHERE data_prod BETWEEN '{date_minus}' AND '{date_plus}' ORDER BY tab1.data_prod DESC"
     context = get_production_orders_context()
-    active_orders = [item for item in context['production_orders'] if item['has_active_repair']]
+    load_active_production_order_repairs(context['production_orders'])
+    return render_template("forming.html", items=nowe, products=query2, repeated=repeated,
+                           repair_locations=REPAIR_LOCATIONS, **context)
+
+
+def load_active_production_order_repairs(production_orders):
+    active_orders = [item for item in production_orders if item['has_active_repair']]
     if active_orders:
         repairs_by_serial = {}
         for repair in query_db("""
@@ -4051,8 +3985,7 @@ def forming():
             key = ((item['assigned_prefix'] or '').strip().casefold(), item['assigned_sn'])
             item['active_repairs'] = repairs_by_serial.get(key, [])
             item['has_active_repair'] = bool(item['active_repairs'])
-    return render_template("forming.html", items=nowe, products=query2, repeated=repeated,
-                           repair_locations=repair_locations, **context)
+
 
 def get_production_orders_context():
     today = datetime.date.today()
@@ -4099,10 +4032,103 @@ def get_production_orders_context():
                            max_forming_date=max_date.isoformat() if max_date else '',
                            include_undated=include_undated, show_all_records=show_all_records)
 
+REPAIR_LOCATIONS = ('odlewnia', 'szlifiernia', 'spawalnia', 'obróbka CNC', 'malarnia')
+PRODUCTION_ORDER_REPAIR_MODES = {'mechaniczny', 'kontrola', 'biuro', 'malarnia'}
+
+
 @app.route("/production_orders", methods=['GET'])
 @login_required()
 def production_orders():
-    return render_template("production_orders.html", **get_production_orders_context())
+    context = get_production_orders_context()
+    can_manage_repairs = g.user.mode in PRODUCTION_ORDER_REPAIR_MODES
+    if can_manage_repairs:
+        load_active_production_order_repairs(context['production_orders'])
+    return render_template("production_orders.html", can_manage_repairs=can_manage_repairs,
+                           repair_locations=REPAIR_LOCATIONS, **context)
+
+
+@app.post("/production_orders")
+@login_required()
+@ip_required('192.168.1.0/24', '192.168.170.0/24', '192.168.130.0/24')
+def manage_production_order_repair():
+    if g.user.mode not in PRODUCTION_ORDER_REPAIR_MODES:
+        abort(403)
+    return save_production_order_repair('production_orders')
+
+
+def save_production_order_repair(return_endpoint, **return_params):
+    serial_id = request.form.get('repair_serial_id', type=int)
+    ending_repair = 'end_repair_id' in request.form
+    repair_id = request.form.get('end_repair_id', type=int)
+    operation = request.form.get('repair_operation')
+    location = request.form.get('repair_location')
+    repair_stages = {
+        'szlifowanie': 'naprawa_szlif',
+        'obróbka mechaniczna': 'naprawa_mech',
+        'malowanie': 'naprawa_mal',
+        'kontrola jakości': 'naprawa_qa',
+    }
+    if not serial_id or (ending_repair and not repair_id):
+        abort(400, description='Wybierz odlew i naprawę.')
+    if not ending_repair and operation not in repair_stages:
+        abort(400, description='Wybierz odlew i operację naprawy.')
+    if not ending_repair and location not in REPAIR_LOCATIONS:
+        abort(400, description='Wybierz miejsce naprawy.')
+
+    # produkt_id identifies the physical form shown as System ID in Quality.
+    cursor = mysql.new_cursor()
+    connection = mysql.connection
+    try:
+        if ending_repair:
+            cursor.execute("""
+                UPDATE lista_formowania_naprawy
+                SET status_naprawy = 'incative'
+                WHERE id = %s AND status_naprawy = 'active'
+                  AND EXISTS (
+                      SELECT 1 FROM lista_formowania_sn s
+                      WHERE s.id = %s AND COALESCE(s.canceled, 0) <> 1
+                        AND s.sn = lista_formowania_naprawy.sn
+                        AND COALESCE(s.prefix, '') = COALESCE(lista_formowania_naprawy.prefix, '')
+                  )
+            """, (repair_id, serial_id))
+            changed = cursor.rowcount == 1
+            stage = 'koniec_naprawy'
+            message = ('Zakończono naprawę odlewu.' if changed
+                       else 'Nie znaleziono aktywnej naprawy dla tego S/N.')
+        else:
+            cursor.execute("""
+                INSERT INTO lista_formowania_naprawy
+                    (form_id, prefix, sn, naprawa, miejsce_naprawy, status_naprawy, operator)
+                SELECT s.produkt_id, s.prefix, s.sn, %s, %s, 'active', %s
+                FROM lista_formowania_sn s
+                WHERE s.id = %s AND s.sn IS NOT NULL AND s.produkt_id > 0
+                  AND COALESCE(s.canceled, 0) <> 1
+            """, (operation, location, g.user.username, serial_id))
+            changed = cursor.rowcount == 1
+            repair_id = cursor.lastrowid
+            stage = repair_stages[operation]
+            message = ('Zapisano naprawę odlewu.' if changed
+                       else 'Nie znaleziono aktywnego S/N z numerem formy.')
+        if changed:
+            cursor.execute("""
+                INSERT INTO lista_formowania_historia_v2
+                    (produkt_id, sn, prefix, production_stage, operator)
+                SELECT form_id, sn, prefix, %s, %s
+                FROM lista_formowania_naprawy
+                WHERE id = %s
+            """, (stage, g.user.username, repair_id))
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+
+    flash(message)
+    filters = {key: request.args[key] for key in (
+        'min_date', 'max_date', 'include_undated', 'show_all_records'
+    ) if key in request.args}
+    return redirect(url_for(return_endpoint, **filters, **return_params), code=303)
 
 
 @app.get('/warehouse')

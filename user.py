@@ -77,12 +77,13 @@ users.append(User(id=35, username='MW', password='335577', mode="mechaniczny"))
 users.append(User(id=25, username='TL', password='222333', mode="mechaniczny"))
 users.append(User(id=26, username='MG', password='444555', mode="mechaniczny"))
 users.append(User(id=28, username='WZ', password='666999', mode="mechaniczny"))
+users.append(User(id=27, username='TZ', password='666333', mode="mechaniczny"))
 
 # Braki / malarnia
 users.append(User(id=34, username='JS', password='996633', mode="mechaniczny"))
 
 # Akordy / szlifiernia
-users.append(User(id=27, username='TZ', password='666333', mode="szlifiernia_akordy"))
+# users.append(User(id=27, username='TZ', password='666333', mode="szlifiernia_akordy"))
 
 # Mafi
 users.append(User(id=16, username='wysylka', password='pass', mode="mafi"))

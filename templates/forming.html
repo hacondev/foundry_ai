@@ -961,7 +961,7 @@
                       {% set serial = (prefix ~ '-' if prefix else '') ~ item.assigned_sn|string|trim %}
                   {% endif %}
                   <tr{% if has_serial %} tabindex="0" aria-haspopup="dialog" data-repair-serial="{{ serial }}" data-repair-serial-id="{{ item.assigned_serial_id }}"
-                      data-repair-form-id="{{ item.assigned_form_id|default('', true) }}" data-active-repairs='{{ item.active_repairs|default([])|tojson }}'{% endif %}>
+                      data-repair-form-id="{{ item.assigned_form_id|default('', true) }}" data-active-repairs='{{ item.active_repairs|default([], true)|tojson }}'{% endif %}>
                       <td>{{ production_value(item["unique_id"]) }}</td>
                       <!-- <td>{{ production_value(item["nr_oferty"]) }}</td>
                       <td>{{ production_value(item["nr_dok"]) }}</td>
@@ -1115,50 +1115,7 @@
 
         <!-- WSPÓLNE MODALE POZA TABAMI -->
 
-        <div class="modal fade" id="production-order-repair" tabindex="-1" aria-hidden="true" aria-labelledby="production-order-repair-title">
-          <div class="modal-dialog">
-            <form method="post" id="production-order-end-repair">
-              <input type="hidden" name="repair_serial_id" id="production-order-end-repair-serial-id">
-            </form>
-            <form method="post" class="modal-content prevent-double-submit">
-              <div class="modal-header">
-                <h5 class="modal-title" id="production-order-repair-title">Naprawa odlewu</h5>
-                <button type="button" class="close" data-dismiss="modal" aria-label="Zamknij">
-                  <span aria-hidden="true">&times;</span>
-                </button>
-              </div>
-              <div class="modal-body">
-                <p class="mb-1">S/N <strong id="production-order-repair-serial"></strong></p>
-                <p>Numer formy <strong id="production-order-repair-form-id"></strong></p>
-                <h6>Aktywne naprawy</h6>
-                <p id="production-order-repair-empty" class="text-muted">Brak aktywnych napraw.</p>
-                <ul id="production-order-active-repairs" class="list-group mb-3" hidden></ul>
-                <input type="hidden" name="repair_serial_id" id="production-order-repair-serial-id">
-                <div id="production-order-repair-fields">
-                  <label for="production-order-repair-operation">Operacja <span class="text-danger" aria-hidden="true">*</span></label>
-                  <select class="form-control" id="production-order-repair-operation" name="repair_operation" required>
-                    <option value="" selected disabled>Wybierz operację</option>
-                    <option value="szlifowanie">Szlifowanie</option>
-                    <option value="obróbka mechaniczna">Obróbka mechaniczna</option>
-                    <option value="malowanie">Malowanie</option>
-                    <option value="kontrola jakości">Kontrola jakości</option>
-                  </select>
-                  <label class="mt-3" for="production-order-repair-location">Miejsce naprawy <span class="text-danger" aria-hidden="true">*</span></label>
-                  <select class="form-control" id="production-order-repair-location" name="repair_location" required>
-                    <option value="" selected disabled>Wybierz miejsce naprawy</option>
-                    {% for location in repair_locations %}
-                    <option value="{{ location }}">{{ location }}</option>
-                    {% endfor %}
-                  </select>
-                </div>
-              </div>
-              <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-dismiss="modal">Zamknij</button>
-                <button type="submit" id="production-order-repair-save" class="btn btn-primary">Zapisz</button>
-              </div>
-            </form>
-          </div>
-        </div>
+        {% include "production_order_repair.html" %}
 
         <div class="modal fade" id="move_to_buffer" tabindex="-1" aria-hidden="true">
           <div class="modal-dialog modal-lg">
@@ -1272,6 +1229,7 @@
 
   <script src="{{ url_for('static', filename='js/jquery.slim.min.js') }}"></script>
   <script src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/production-order-repair.js') }}"></script>
   <script src="{{ url_for('static', filename='js/feather.min.js') }}"></script>
   <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
   <script type="text/javascript" charset="utf8" src="{{ url_for('static', filename='js/jquery.dataTables.js') }}"></script>
@@ -1346,45 +1304,6 @@ $(document).ready(function () {
     $('#forming-scroll-top').on('click', function () { scrollFormingPage(false); });
     $('#forming-scroll-bottom').on('click', function () { scrollFormingPage(true); });
     $('#tab-production-orders').on('shown.bs.tab', function () { productionTable.columns.adjust(); });
-
-    var repairModal = $('#production-order-repair');
-    var activeRepairs = $('#production-order-active-repairs');
-    $('#table_production_orders').on('click keydown', 'tbody tr[data-repair-serial]', function (event) {
-        if ($(event.target).closest('a, button, input, select, textarea, label, .modal').length) return;
-        if (event.type === 'keydown' && (event.target !== this || !['Enter', ' '].includes(event.key))) return;
-        event.preventDefault();
-        $('#production-order-repair-serial').text(this.dataset.repairSerial);
-        $('#production-order-repair-form-id').text(this.dataset.repairFormId || '—');
-        $('#production-order-repair-serial-id').val(this.dataset.repairSerialId);
-        $('#production-order-end-repair-serial-id').val(this.dataset.repairSerialId);
-        var repairs = JSON.parse(this.dataset.activeRepairs);
-        var hasActiveRepairs = repairs.length > 0;
-        $('#production-order-repair-fields').prop('hidden', hasActiveRepairs)
-            .find('select').val('').prop('disabled', hasActiveRepairs);
-        $('#production-order-repair-save').prop({ hidden: hasActiveRepairs, disabled: hasActiveRepairs });
-        $('#production-order-repair-empty').prop('hidden', hasActiveRepairs);
-        activeRepairs.empty().prop('hidden', !hasActiveRepairs);
-        repairs.forEach(function (repair) {
-            var label = $('<div>').text(repair.naprawa || 'Naprawa');
-            if (repair.miejsce_naprawy) {
-                $('<small class="d-block text-muted">').text('Miejsce naprawy: ' + repair.miejsce_naprawy)
-                    .appendTo(label);
-            }
-            var button = $('<button>', {
-                type: 'submit',
-                form: 'production-order-end-repair',
-                name: 'end_repair_id',
-                value: repair.id,
-                class: 'btn btn-outline-danger btn-sm ml-2',
-                text: 'Zakończ naprawę'
-            });
-            $('<li class="list-group-item d-flex justify-content-between align-items-center">')
-                .append(label, button).appendTo(activeRepairs);
-        });
-        var row = this;
-        repairModal.one('hidden.bs.modal', function () { row.focus(); });
-        repairModal.modal('show');
-    });
 
     // NAPRAWA DLA scrollX: Delegowanie zdarzeń na poziomie wrappera DataTables,
     // co łapie akcje zarówno z głównego, jak i ze sklonowanego nagłówka przewijania.

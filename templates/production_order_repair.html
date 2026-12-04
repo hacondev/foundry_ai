@@ -1,0 +1,44 @@
+<div class="modal fade" id="production-order-repair" tabindex="-1" aria-hidden="true" aria-labelledby="production-order-repair-title">
+  <div class="modal-dialog">
+    <form method="post" id="production-order-end-repair">
+      <input type="hidden" name="repair_serial_id" id="production-order-end-repair-serial-id">
+    </form>
+    <form method="post" class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="production-order-repair-title">Naprawa odlewu</h5>
+        <button type="button" class="close" data-dismiss="modal" aria-label="Zamknij">
+          <span aria-hidden="true">&times;</span>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-1">S/N <strong id="production-order-repair-serial"></strong></p>
+        <p>Numer formy <strong id="production-order-repair-form-id"></strong></p>
+        <h6>Aktywne naprawy</h6>
+        <p id="production-order-repair-empty" class="text-muted">Brak aktywnych napraw.</p>
+        <ul id="production-order-active-repairs" class="list-group mb-3" hidden></ul>
+        <input type="hidden" name="repair_serial_id" id="production-order-repair-serial-id">
+        <div id="production-order-repair-fields">
+          <label for="production-order-repair-operation">Operacja <span class="text-danger" aria-hidden="true">*</span></label>
+          <select class="form-control" id="production-order-repair-operation" name="repair_operation" required>
+            <option value="" selected disabled>Wybierz operację</option>
+            <option value="szlifowanie">Szlifowanie</option>
+            <option value="obróbka mechaniczna">Obróbka mechaniczna</option>
+            <option value="malowanie">Malowanie</option>
+            <option value="kontrola jakości">Kontrola jakości</option>
+          </select>
+          <label class="mt-3" for="production-order-repair-location">Miejsce naprawy <span class="text-danger" aria-hidden="true">*</span></label>
+          <select class="form-control" id="production-order-repair-location" name="repair_location" required>
+            <option value="" selected disabled>Wybierz miejsce naprawy</option>
+            {% for location in repair_locations %}
+            <option value="{{ location }}">{{ location }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-dismiss="modal">Zamknij</button>
+        <button type="submit" id="production-order-repair-save" class="btn btn-primary">Zapisz</button>
+      </div>
+    </form>
+  </div>
+</div>

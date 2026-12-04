@@ -15,6 +15,9 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-select/1.13.14/css/bootstrap-select.min.css">
 
   <style>
+  #table_production_orders tr[data-repair-serial] {
+    cursor: pointer;
+  }
   #table_production_orders .production-formed-date {
       display: block;
       width: 80%;
@@ -140,6 +143,9 @@
           <h1 class="h2">Production Orders</h1>
           <p class="text-muted">Podgląd zleceń produkcyjnych</p>
         </div>
+        {% for message in get_flashed_messages() %}
+        <div class="alert alert-info" role="status">{{ message }}</div>
+        {% endfor %}
         <!-- BLOK FILTRA DATY -->
 
         <div class="row">
@@ -262,7 +268,13 @@
 
               <tbody>
                   {% for item in production_orders %}
-                  <tr>
+                  {% set has_serial = item.assigned_sn is defined and item.assigned_sn is not none and item.assigned_sn|string|trim %}
+                  {% if has_serial %}
+                      {% set prefix = item.assigned_prefix|trim if item.assigned_prefix else '' %}
+                      {% set serial = (prefix ~ '-' if prefix else '') ~ item.assigned_sn|string|trim %}
+                  {% endif %}
+                  <tr{% if can_manage_repairs and has_serial %} tabindex="0" aria-haspopup="dialog" data-repair-serial="{{ serial }}" data-repair-serial-id="{{ item.assigned_serial_id }}"
+                      data-repair-form-id="{{ item.assigned_form_id|default('', true) }}" data-active-repairs='{{ item.active_repairs|default([], true)|tojson }}'{% endif %}>
                       <td>{{ production_value(item["unique_id"]) }}</td>
                       <!-- <td>{{ production_value(item["nr_oferty"]) }}</td>
                       <td>{{ production_value(item["nr_dok"]) }}</td>
@@ -360,11 +372,15 @@
 
             </div>
 
+        {% if can_manage_repairs %}
+        {% include "production_order_repair.html" %}
+        {% endif %}
       </main>
     </div>
   </div>
   <script src="{{ url_for('static', filename='js/jquery.slim.min.js') }}"></script>
   <script src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/production-order-repair.js') }}"></script>
   <script src="{{ url_for('static', filename='js/feather.min.js') }}"></script>
   <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
   <script type="text/javascript" charset="utf8" src="{{ url_for('static', filename='js/jquery.dataTables.js') }}"></script>
