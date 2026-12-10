@@ -3982,19 +3982,21 @@ def load_active_production_order_repairs(production_orders):
             item['has_active_repair'] = bool(item['active_repairs'])
 
 
-def get_sap_order_fallbacks(prefix, number):
-    links = query_db("""
-        SELECT s.id, TRIM(s.mes_po_id) AS mes_po_id, f.id_produktu, f.nazwa_produktu,
+def get_mes_castings_for_serial(prefix, number):
+    return query_db("""
+        SELECT s.id, NULLIF(TRIM(s.mes_po_id), '') AS mes_po_id, f.id_produktu, f.nazwa_produktu,
                f.data_zaformowania, f.data_zalania, f.data_wybicia
         FROM lista_formowania_sn s
         LEFT JOIN lista_formowania_v2 f ON f.id = s.produkt_id
         WHERE UPPER(s.prefix) = %s AND s.sn = %s AND COALESCE(s.canceled, 0) <> 1
-          AND s.mes_po_id IS NOT NULL AND TRIM(s.mes_po_id) <> ''
         ORDER BY s.id DESC
     """, (prefix, number))
+
+
+def get_sap_order_fallbacks(links):
     positions = {}
     for link in links:
-        key = re.fullmatch(r'(17|198)-([0-9]+)-([0-9]+)', link['mes_po_id'])
+        key = re.fullmatch(r'(17|198)-([0-9]+)-([0-9]+)', link['mes_po_id'] or '')
         if key:
             positions.setdefault(tuple(map(int, key.groups())), link)
     if not positions:
@@ -4095,16 +4097,18 @@ def get_production_orders_context(serial_search=''):
         cursor.execute(sql, params)
         production_orders = cursor.fetchall()
         if not production_orders and full_serial:
+            mes_castings = get_mes_castings_for_serial(*full_serial)
+            unlinked_castings = {casting['id']: casting for casting in mes_castings if not casting['mes_po_id']}
             try:
-                closed_orders, missing_positions = get_sap_order_fallbacks(*full_serial)
+                closed_orders, missing_positions = get_sap_order_fallbacks(mes_castings)
             except pyodbc.Error:
                 app.logger.exception('Nie udało się sprawdzić pozycji w SAP.')
                 flash('Nie udało się sprawdzić pozycji w SAP.')
                 closed_orders, missing_positions = [], {}
             fallback_orders = closed_orders + [
-                dict(id=link['id'], unique_id=mes_id, obj_type=mes_id.split('-', 1)[0], ilosc=1,
+                dict(id=link['id'], unique_id=link['mes_po_id'], ilosc=1,
                      data_form=link['data_zaformowania'], data_wybij=link['data_wybicia'])
-                for mes_id, link in missing_positions.items()
+                for link in [*missing_positions.values(), *unlinked_castings.values()]
             ]
             if fallback_orders:
                 # Reuse the production table joins and casting history for both fallback sources.
@@ -4118,13 +4122,24 @@ def get_production_orders_context(serial_search=''):
                 projection = ', '.join(f'%s AS {column}' for column in columns)
                 source = ' UNION ALL '.join('SELECT ' + projection for _ in fallback_orders)
                 fallback_sql = f'WITH fallback_orders AS ({source}) ' + sql.replace('open_orders_sap', 'fallback_orders')
+                if unlinked_castings:
+                    # A MES-only row has no order key; join it by the serial record's primary key.
+                    fallback_sql = fallback_sql.replace(
+                        'sn ON sn.mes_po_id',
+                        'sn ON (tab1.unique_id IS NULL AND sn.id = tab1.id) OR sn.mes_po_id',
+                    ).replace(
+                        "AND TRIM(sn.mes_po_id) <> ''",
+                        "AND (tab1.unique_id IS NULL OR TRIM(sn.mes_po_id) <> '')",
+                    )
                 order_params = [order.get(column) for order in fallback_orders for column in columns]
                 cursor.execute(fallback_sql, order_params + params)
                 production_orders = cursor.fetchall()
                 for order in production_orders:
-                    mes_data = missing_positions.get(order['unique_id'])
+                    mes_data = (missing_positions.get(order['unique_id']) if order['unique_id']
+                                else unlinked_castings.get(order['assigned_serial_id']))
                     if mes_data:
-                        order['missing_sap_position'] = True
+                        order['missing_sap_position'] = bool(order['unique_id'])
+                        order['unlinked_sap_position'] = not order['unique_id']
                         order['index_odlew'] = mes_data['id_produktu']
                         order['nazwa_odlew'] = mes_data['nazwa_produktu']
                         order['data_zalania'] = order['data_zalania'] or mes_data['data_zalania']

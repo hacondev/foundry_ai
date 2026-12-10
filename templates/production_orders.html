@@ -324,7 +324,9 @@
                       {{ production_serial(item) }}
                       <td>
                           {{ production_value(item["unique_id"]) }}
-                          {% if item.missing_sap_position %}
+                          {% if item.unlinked_sap_position %}
+                              <span class="badge badge-warning">Brak powiązania z SAP</span>
+                          {% elif item.missing_sap_position %}
                               <span class="badge badge-warning">Brak pozycji w SAP</span>
                           {% elif item.closed_sap_order %}
                               <span class="badge badge-secondary" title="Zamknięte zamówienie lub pozycja w SAP">Zamknięte w SAP</span>
