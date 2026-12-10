@@ -18,6 +18,16 @@
   #table_production_orders tr[data-repair-serial] {
     cursor: pointer;
   }
+  #table_production_orders tbody tr.production-defect-scrap > td {
+    background-color: rgb(255, 54, 54);
+    color: #fff;
+  }
+  #table_production_orders tbody tr.production-defect-scrap td a:not(.btn) {
+    color: inherit;
+  }
+  #table_production_orders tbody tr.production-defect-rework > td {
+    background-color: rgb(231, 255, 112);
+  }
   #table_production_orders .production-formed-date {
       display: block;
       width: 80%;
@@ -199,6 +209,22 @@
 
         <!-- BLOK FILTRA DATY -->
 
+        <form action="{{ url_for('production_orders') }}" method="get" class="form-inline mb-3">
+          <label for="production-serial-search" class="mr-2">S/N</label>
+          <input type="search" id="production-serial-search" name="sn" class="form-control mr-2"
+                 value="{{ serial_search|default('') }}" placeholder="np. KU-1234" required>
+          <button type="submit" class="btn btn-primary mr-2">Szukaj</button>
+          {% for name, value in [('min_date', min_forming_date), ('max_date', max_forming_date),
+                                 ('include_undated', include_undated|int), ('show_all_records', show_all_records|int)] %}
+          <input type="hidden" name="{{ name }}" value="{{ value }}">
+          {% endfor %}
+          {% if serial_search %}
+          <a href="{{ url_for('production_orders', min_date=min_forming_date, max_date=max_forming_date,
+                              include_undated=include_undated|int, show_all_records=show_all_records|int) }}"
+             class="btn btn-outline-secondary">Wyczyść S/N</a>
+          {% endif %}
+        </form>
+
         <div class="table-responsive">
           {% macro production_value(value, integer=false, date=false) -%}
               {%- if value is undefined or value is none or (value | string | trim | lower) in ['', 'none', 'null'] -%}
@@ -211,10 +237,27 @@
                   {{- value -}}
               {%- endif -%}
           {%- endmacro %}
+          {% macro production_serial(item) -%}
+            <td class="text-center">
+                {% if item.assigned_sn is not none %}
+                    {% if item.has_active_repair %}<span class="production-formed-date production-repair-badge text-white"><span class="sr-only">Aktywna naprawa </span>{% endif %}
+                    {% if item.assigned_prefix and item.assigned_prefix|trim and item.assigned_sn|string|trim %}
+                        {% set serial = item.assigned_prefix|trim ~ '-' ~ item.assigned_sn|string|trim %}
+                        <a href="{{ url_for('quality', sn=serial) }}" target="_blank" rel="noopener noreferrer" title="Otwórz historię produktu"{% if item.has_active_repair %} class="text-white"{% endif %}>{{ serial }}</a>
+                    {% else %}
+                        {% if item.assigned_prefix %}{{ item.assigned_prefix }}-{% endif %}{{ item.assigned_sn }}
+                    {% endif %}
+                    {% if item.has_active_repair %}</span>{% endif %}
+                {% else %}
+                    --
+                {% endif %}
+            </td>
+          {%- endmacro %}
           <table id="table_production_orders" class="display table table-striped w-100">
 
               <thead>
                   <tr>
+                      <th class="text-center">S/N</th>
                       <th>UniqueID</th>
                       <!-- <th>Nroferty</th>
                       <th>Nr dok</th>
@@ -252,15 +295,18 @@
                       <th>D. zalania</th>
                       <th>D. form.</th>
                       <th class="text-center">S/N</th>
+                      <th class="text-center">Defects</th>
 
                   </tr>
 
                   <tr class="filters">
                       {% for i in range(24) %}
-                          <th{% if 16 <= i <= 22 %} class="production-date-column"{% elif i == 23 %} class="text-center"{% endif %}>
+                          <th{% if 17 <= i <= 23 %} class="production-date-column"{% elif i == 0 %} class="text-center"{% endif %}>
                               <input type="text" placeholder="Filtruj">
                           </th>
                       {% endfor %}
+                      <th class="text-center"><input type="text" placeholder="Filtruj"></th>
+                      <th></th>
 
 
                   </tr>
@@ -273,8 +319,9 @@
                       {% set prefix = item.assigned_prefix|trim if item.assigned_prefix else '' %}
                       {% set serial = (prefix ~ '-' if prefix else '') ~ item.assigned_sn|string|trim %}
                   {% endif %}
-                  <tr{% if can_manage_repairs and has_serial %} tabindex="0" aria-haspopup="dialog" data-repair-serial="{{ serial }}" data-repair-serial-id="{{ item.assigned_serial_id }}"
+                  <tr{% if item.defect_status %} class="production-defect-{{ item.defect_status }}"{% endif %}{% if can_manage_repairs and has_serial %} tabindex="0" aria-haspopup="dialog" data-repair-serial="{{ serial }}" data-repair-serial-id="{{ item.assigned_serial_id }}"
                       data-repair-form-id="{{ item.assigned_form_id|default('', true) }}" data-active-repairs='{{ item.active_repairs|default([], true)|tojson }}'{% endif %}>
+                      {{ production_serial(item) }}
                       <td>{{ production_value(item["unique_id"]) }}</td>
                       <!-- <td>{{ production_value(item["nr_oferty"]) }}</td>
                       <td>{{ production_value(item["nr_dok"]) }}</td>
@@ -348,16 +395,14 @@
                           {% endif %}
                       </td>
 
+                      {{ production_serial(item) }}
                       <td class="text-center">
-                          {% if item.assigned_sn is not none %}
-                              {% if item.has_active_repair %}<span class="production-formed-date production-repair-badge text-white"><span class="sr-only">Aktywna naprawa </span>{% endif %}
-                              {% if item.assigned_prefix and item.assigned_prefix|trim and item.assigned_sn|string|trim %}
-                                  {% set serial = item.assigned_prefix|trim ~ '-' ~ item.assigned_sn|string|trim %}
-                                  <a href="{{ url_for('quality', sn=serial) }}" target="_blank" rel="noopener noreferrer" title="Otwórz historię produktu"{% if item.has_active_repair %} class="text-white"{% endif %}>{{ serial }}</a>
-                              {% else %}
-                                  {% if item.assigned_prefix %}{{ item.assigned_prefix }}-{% endif %}{{ item.assigned_sn }}
-                              {% endif %}
-                              {% if item.has_active_repair %}</span>{% endif %}
+                          {% if has_serial and item.assigned_form_id %}
+                              <a href="{{ url_for('defects_item', id=item.assigned_form_id ~ '_' ~ item.assigned_sn,
+                                                  from_production_orders=1, min_date=min_forming_date,
+                                                  max_date=max_forming_date, include_undated=include_undated|int,
+                                                  show_all_records=show_all_records|int, sn=serial_search|default('', true) or none) }}"
+                                 class="btn btn-dark btn-sm" aria-label="Defects — {{ serial }}">Defects</a>
                           {% else %}
                               --
                           {% endif %}
@@ -388,8 +433,47 @@
 
 <script>
 $(document).ready(function () {
+    var serialSearch = document.getElementById('production-serial-search').value;
+    var serialStateKey = 'ProductionOrdersSerialSearch_' + serialSearch.toUpperCase();
     var productionTable = $('#table_production_orders').DataTable({
         pageLength: 100,
+        stateSave: true,
+        stateDuration: -1,
+        stateSaveCallback: serialSearch ? function (settings, state) {
+            try { sessionStorage.setItem(serialStateKey, JSON.stringify(state)); } catch (error) {}
+        } : $.fn.dataTable.defaults.fnStateSaveCallback,
+        stateLoadCallback: serialSearch ? function () {
+            try { return JSON.parse(sessionStorage.getItem(serialStateKey)); } catch (error) { return null; }
+        } : $.fn.dataTable.defaults.fnStateLoadCallback,
+        language: serialSearch ? { emptyTable: 'Brak danych' } : {},
+        stateSaveParams: function (settings, state) {
+            state.serialColumnFirst = true;
+            state.defectsColumnLast = true;
+        },
+        stateLoadParams: function (settings, state) {
+            if (state.defectsColumnLast || !state.columns) return;
+            if (state.columns.length === 26) {
+                // Keep the copied S/N filter and sorting when Defects moves to the end.
+                state.columns.push(state.columns.splice(24, 1)[0]);
+                (state.order || []).forEach(function (sort) {
+                    if (sort[0] === 25) sort[0] = 24;
+                });
+                return;
+            }
+            if (state.columns.length !== 25) return;
+            state.columns.splice(24, 0, {});
+            if (state.serialColumnFirst) return;
+
+            // Migrate filters and sort order saved when S/N was the penultimate column.
+            state.columns.unshift(state.columns.splice(23, 1)[0]);
+            (state.order || []).forEach(function (sort) {
+                if (sort[0] === 23) {
+                    sort[0] = 0;
+                } else if (sort[0] < 23) {
+                    sort[0]++;
+                }
+            });
+        },
         lengthMenu: [
             [100, 200, 300, 500, -1],
             [100, 200, 300, 500, "All"]
@@ -398,8 +482,13 @@ $(document).ready(function () {
         scrollX: true,
         orderCellsTop: true,
         columnDefs: [
-            { targets: [16, 17, 18, 19, 20, 21, 22], className: 'production-date-column', width: '10ch' }
+            { targets: [17, 18, 19, 20, 21, 22, 23], className: 'production-date-column', width: '10ch' },
+            { targets: -1, orderable: false, searchable: false }
         ]
+    });
+    var filterInputs = $('#table_production_orders_wrapper thead input');
+    filterInputs.each(function () {
+        this.value = productionTable.column($(this).closest('th').index()).search();
     });
 
     function scrollProductionOrders(toRight) {
@@ -442,6 +531,7 @@ $(document).ready(function () {
             ? 'Data końcowa nie może być wcześniejsza niż początkowa.' : '');
         if (!min.reportValidity() || !max.reportValidity()) return;
         var url = new URL(window.location.href);
+        url.searchParams.delete('sn');
         url.searchParams.set('min_date', min.value);
         url.searchParams.set('max_date', max.value);
         url.searchParams.set('include_undated', document.getElementById('include-undated').checked ? '1' : '0');
@@ -461,7 +551,11 @@ $(document).ready(function () {
             requestAnimationFrame(function () { window.location.assign(url.toString()); });
         });
     });
-    window.addEventListener('pageshow', function () {
+    window.addEventListener('pageshow', function (event) {
+        if (event.persisted) {
+            window.location.reload();
+            return;
+        }
         $('#filter-production-orders').prop('disabled', false).removeAttr('aria-busy');
         $('#table_production_orders').removeAttr('aria-busy').find('.production-loading-row').remove();
     });

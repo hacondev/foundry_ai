@@ -15,9 +15,6 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-select/1.13.14/css/bootstrap-select.min.css">
 
   <style>
-  #table_production_orders tr[data-repair-serial] {
-    cursor: pointer;
-  }
   #table_production_orders .production-formed-date {
       display: block;
       width: 80%;
@@ -955,13 +952,7 @@
 
               <tbody>
                   {% for item in production_orders %}
-                  {% set has_serial = item.assigned_sn is defined and item.assigned_sn is not none and item.assigned_sn|string|trim %}
-                  {% if has_serial %}
-                      {% set prefix = item.assigned_prefix|trim if item.assigned_prefix else '' %}
-                      {% set serial = (prefix ~ '-' if prefix else '') ~ item.assigned_sn|string|trim %}
-                  {% endif %}
-                  <tr{% if has_serial %} tabindex="0" aria-haspopup="dialog" data-repair-serial="{{ serial }}" data-repair-serial-id="{{ item.assigned_serial_id }}"
-                      data-repair-form-id="{{ item.assigned_form_id|default('', true) }}" data-active-repairs='{{ item.active_repairs|default([], true)|tojson }}'{% endif %}>
+                  <tr>
                       <td>{{ production_value(item["unique_id"]) }}</td>
                       <!-- <td>{{ production_value(item["nr_oferty"]) }}</td>
                       <td>{{ production_value(item["nr_dok"]) }}</td>
@@ -1037,14 +1028,12 @@
 
                       <td class="text-center">
                           {% if item.assigned_sn is not none %}
-                              {% if item.has_active_repair %}<span class="production-formed-date production-repair-badge text-white"><span class="sr-only">Aktywna naprawa </span>{% endif %}
                               {% if item.assigned_prefix and item.assigned_prefix|trim and item.assigned_sn|string|trim %}
                                   {% set serial = item.assigned_prefix|trim ~ '-' ~ item.assigned_sn|string|trim %}
-                                  <a href="{{ url_for('quality', sn=serial) }}" target="_blank" rel="noopener noreferrer" title="Otwórz historię produktu"{% if item.has_active_repair %} class="text-white"{% endif %}>{{ serial }}</a>
+                                  <a href="{{ url_for('quality', sn=serial) }}" target="_blank" rel="noopener noreferrer" title="Otwórz historię produktu">{{ serial }}</a>
                               {% else %}
                                   {% if item.assigned_prefix %}{{ item.assigned_prefix }}-{% endif %}{{ item.assigned_sn }}
                               {% endif %}
-                              {% if item.has_active_repair %}</span>{% endif %}
                           {% else %}
                               --
                           {% endif %}
@@ -1114,8 +1103,6 @@
          </div>
 
         <!-- WSPÓLNE MODALE POZA TABAMI -->
-
-        {% include "production_order_repair.html" %}
 
         <div class="modal fade" id="move_to_buffer" tabindex="-1" aria-hidden="true">
           <div class="modal-dialog modal-lg">
@@ -1229,7 +1216,6 @@
 
   <script src="{{ url_for('static', filename='js/jquery.slim.min.js') }}"></script>
   <script src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/production-order-repair.js') }}"></script>
   <script src="{{ url_for('static', filename='js/feather.min.js') }}"></script>
   <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
   <script type="text/javascript" charset="utf8" src="{{ url_for('static', filename='js/jquery.dataTables.js') }}"></script>

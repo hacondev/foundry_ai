@@ -250,6 +250,28 @@
 
         </div>
       </div>
+{% if forms is defined %}
+<form action="{{ url_for('defects') }}" method="get" id="defects-date-filter"
+      class="mb-3" data-applied-from="{{ date_from }}" data-applied-to="{{ date_to }}">
+  <fieldset>
+    <legend class="h6">Okres raportu</legend>
+    <div class="d-flex flex-wrap align-items-end">
+      <div class="form-group mr-2 mb-2">
+        <label for="defects-date-from">Od</label>
+        <input type="date" name="date_from" id="defects-date-from" class="form-control" value="{{ date_from }}" required>
+      </div>
+      <div class="form-group mr-2 mb-2">
+        <label for="defects-date-to">Do</label>
+        <input type="date" name="date_to" id="defects-date-to" class="form-control" value="{{ date_to }}" required>
+      </div>
+      <input type="hidden" name="tab" value="{{ active_tab }}">
+      <button type="submit" class="btn btn-primary mb-2">Filtruj</button>
+    </div>
+    <small class="form-text text-muted">Odlewy według daty defektu, formy według daty zalania.</small>
+  </fieldset>
+</form>
+{% endif %}
+
 <!-- NAV TABS -->
 <ul class="nav nav-tabs" id="mainTab" role="tablist">
   
@@ -259,24 +281,36 @@
     </a>
   </li>
 
+  {% if forms is defined %}
   <li class="nav-item">
     <a class="nav-link" id="formy-tab" data-toggle="tab" href="#formy" role="tab">
       Formy
     </a>
   </li>
+  {% endif %}
 
 </ul>
 
 <!-- TAB CONTENT -->
 <div class="tab-content mt-3" id="mainTabContent">
+  {% macro export_buttons(report, name) %}
+  {% if date_from and date_to %}
+  <div class="defects-export mb-3" data-report="{{ report }}" data-name="{{ name }}">
+    <button type="button" value="csv" class="btn btn-outline-primary mr-2">Pobierz CSV</button>
+    <button type="button" value="pdf" class="btn btn-outline-primary">Pobierz PDF</button>
+    <div class="text-danger" role="status"></div>
+  </div>
+  {% endif %}
+  {% endmacro %}
 
   <!-- TAB: ODLEWY -->
   <div class="tab-pane fade show active" id="odlewy" role="tabpanel">
     <div class="card shadow-sm">
       <div class="card-body">
+          {{ export_buttons('odlewy', 'Odlewy') }}
 
           <div class="table-responsive">
-            <table id="table_id" class="display">
+            <table id="table_id" class="display w-100">
               <thead>
                 <tr>
                   <th>Id</th>
@@ -310,10 +344,11 @@
                   <td class="text-right" data-order="{{ item.koszt_zlej_jakowsci if item.koszt_zlej_jakowsci is defined and item.koszt_zlej_jakowsci is not none else '' }}">{{ ('%.2f'|format(item.koszt_zlej_jakowsci))|replace('.', ',') if item.koszt_zlej_jakowsci is defined and item.koszt_zlej_jakowsci is not none else '—' }}</td>
                   <td>{{ item.operator }}</td>
                   <td>{{ item.karta_brakow }}</td>
-                  <td>{{ item.czas }}</td>
+                  <td>{{ item.data or item.czas }}</td>
                   <!--td><a href="\defects_item\{{item.form_id}}_{{item.sn}}" class="btn btn-primary btn-sm" role="button" aria-pressed="true">Edycja</a></td-->
                 </tr>
                 {% endfor %}
+              </tbody>
             </table>
           </div>
 
@@ -322,15 +357,51 @@
   </div>
 
   <!-- TAB: FORMY -->
+  {% if forms is defined %}
   <div class="tab-pane fade" id="formy" role="tabpanel">
     <div class="card shadow-sm">
       <div class="card-body">
-        <div class="alert alert-secondary mb-0">
-          Sekcja Formy – tu możesz dodać tabelę formowania, status linii, flask ID itd.
+        {{ export_buttons('formy', 'Formy') }}
+        <div class="table-responsive">
+          <table id="defect_forms" class="display w-100">
+            <thead>
+              <tr>
+                <th>ID wpisu</th>
+                <th>ID formy</th>
+                <th>Forma</th>
+                <th>Produkt</th>
+                <th>Wyciek</th>
+                <th>Dolewka żeliwa</th>
+                <th>Forma zezłomowana</th>
+                <th>Data zalania</th>
+                <th>Operator formowania</th>
+                <th>Wada formy</th>
+                <th>Komentarz zalewania</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for form in forms %}
+              <tr>
+                <td>{{ form.id }}</td>
+                <td>{{ form.produkt_id }}</td>
+                <td>{{ form.nazwa or '—' }}</td>
+                <td>{{ form.nazwa_produktu or '—' }}</td>
+                <td>{% if form.broken == 'tak' %}<span class="badge badge-primary">Tak</span>{% else %}—{% endif %}</td>
+                <td>{% if form.filtr == 'tak' %}<span class="badge badge-success">Tak</span>{% else %}—{% endif %}</td>
+                <td>{% if form.repeated|string == '1' %}<span class="badge badge-danger">Tak</span>{% else %}—{% endif %}</td>
+                <td>{{ form.data_zalania or '—' }}</td>
+                <td>{{ form.operator or '—' }}</td>
+                <td>{{ form.defect or '—' }}</td>
+                <td>{{ form.komentarz_zalew or '—' }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
   </div>
+  {% endif %}
 </div>
 
 
@@ -343,55 +414,57 @@
   <script src="{{ url_for('static', filename='js/feather.min.js') }}"></script>
   <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
   <script type="text/javascript" charset="utf8" src="{{ url_for('static', filename='js/jquery.dataTables.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/pdfmake.min.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/vfs_fonts.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/defects-export.js') }}" defer></script>
   <!-- Bootstrap Select JS -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-select/1.13.14/js/bootstrap-select.min.js"></script>
 
   <script>
   $(document).ready(function () {
-    const table = $('#table_id');
-    const thead = table.find('thead');
-    const filterRow = thead.find('tr').first().clone().appendTo(thead);
-    const columnCount = filterRow.find('th').length;
+    function initDefectTable(table, language) {
+      const thead = table.find('thead');
+      const filterRow = thead.find('tr').first().clone().appendTo(thead);
+      filterRow.find('th').each(function () {
+        const label = $(this).text().trim();
+        $(this).empty().append(
+          $('<select class="w-100">').attr('aria-label', 'Filtr: ' + label)
+            .append(new Option('Wszystko', ''))
+        );
+      });
 
-    // Wyczyść i wstaw <select> (oprócz ostatniej kolumny)
-    filterRow.find('th').each(function (index) {
-      if (index < columnCount) {
-        $(this).html('<select style="width:100%"><option value="">Wszystko</option></select>');
-      } else {
-        $(this).html('');
-      }
-    });
-
-    const dataTable = table.DataTable({
-      orderCellsTop: true,
-      fixedHeader: true,
-      pageLength: 100,
-      lengthMenu: [[50, 100, 200, -1], [50, 100, 200, "Wszystkie"]],
-      order: [[0, 'desc'], [1, 'desc']],
-      initComplete: function () {
-        this.api().columns().every(function (index) {
-          if (index < columnCount) {
+      return table.DataTable({
+        orderCellsTop: true,
+        fixedHeader: true,
+        pageLength: 100,
+        lengthMenu: [[50, 100, 200, -1], [50, 100, 200, 'Wszystkie']],
+        order: [[0, 'desc'], [1, 'desc']],
+        language: language,
+        initComplete: function () {
+          this.api().columns().every(function (index) {
             const column = this;
             const select = $('select', filterRow[0].cells[index]);
-
-            // Dodaj unikalne opcje do <select>
-            column.data().unique().sort().each(function (d) {
-              d = $('<div>').html(d).text(); // usuń HTML
-              if (d.trim()) {
-                select.append('<option value="' + d + '">' + d + '</option>');
-              }
+            column.cache('search').unique().sort().each(function (value) {
+              if (value.trim()) select.append(new Option(value, value));
             });
-
-            // Obsługa zmiany wartości w <select>
             select.on('change', function () {
-              const val = $.fn.dataTable.util.escapeRegex($(this).val());
-              column.search(val ? '^' + val + '$' : '', true, false).draw();
-              });
-            }
+              const value = $.fn.dataTable.util.escapeRegex(this.value);
+              column.search(value ? '^' + value + '$' : '', true, false).draw();
+            });
           });
         }
       });
-    });
+    }
+
+    initDefectTable($('#table_id'), { emptyTable: 'Brak danych', zeroRecords: 'Brak danych' });
+
+    const forms = $('#defect_forms');
+    if (forms.length) {
+      $('#formy-tab').one('shown.bs.tab', function () {
+        initDefectTable(forms, { emptyTable: 'Brak danych', zeroRecords: 'Brak danych' });
+      });
+    }
+  });
   </script>
 
 

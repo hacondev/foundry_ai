@@ -1,4 +1,4 @@
-from flask import Flask, redirect, url_for, render_template, jsonify, request, g, session, flash, send_from_directory, abort, render_template_string
+from flask import Flask, redirect, url_for, render_template, jsonify, request, g, session, flash, send_from_directory, abort, render_template_string, make_response
 from flask_mysql_connector import MySQL
 from mysql.connector import connect
 from contextlib import closing
@@ -3911,9 +3911,6 @@ def legacy_forming():
 @login_required(mode='biuro')
 @ip_required('192.168.1.0/24', '192.168.170.0/24', '192.168.130.0/24')
 def forming():
-    if request.method == 'POST' and 'repair_serial_id' in request.form:
-        return save_production_order_repair('forming', tab='production-orders')
-
     query1="""
         SELECT
             *
@@ -3962,9 +3959,7 @@ def forming():
     date_minus, date_plus = get_shifted_dates(7, 30)
     # sql = f"SELECT DISTINCT tab1.unique_id, tab1.nr_oferty, tab1.nr_dok, tab1.obj_type, tab1.nr_zam_klienta, tab1.kod_ph, tab1.ph, tab1.item_index, tab1.grupa_t, tab1.opis_nazwa, tab1.obca, tab1.ilosc, tab1.waga_jedn, tab1.waga_calk, tab1.nr_kat, tab1.nr_rys, tab1.nr_bud, tab1.nr_poz, tab1.nr_still, tab1.nr_seq, tab1.tyg_wysylki, tab1.tyg_wypr, tab1.data_dokakt, tab1.data_dostawy, tab1.data_wysylki, tab1.data_prod, tab1.data_mal, tab1.data_obr, tab1.data_szlif, tab1.data_wybij, tab1.data_form, tab1.updated_at, tab2.index_odlew, tab2.nazwa_odlew FROM open_orders_sap tab1 JOIN sap_mes_relation tab2 ON tab1.item_index = tab2.item_index WHERE data_prod BETWEEN '{date_minus}' AND '{date_plus}' ORDER BY tab1.data_prod DESC"
     context = get_production_orders_context()
-    load_active_production_order_repairs(context['production_orders'])
-    return render_template("forming.html", items=nowe, products=query2, repeated=repeated,
-                           repair_locations=REPAIR_LOCATIONS, **context)
+    return render_template("forming.html", items=nowe, products=query2, repeated=repeated, **context)
 
 
 def load_active_production_order_repairs(production_orders):
@@ -3987,7 +3982,7 @@ def load_active_production_order_repairs(production_orders):
             item['has_active_repair'] = bool(item['active_repairs'])
 
 
-def get_production_orders_context():
+def get_production_orders_context(serial_search=''):
     today = datetime.date.today()
     include_undated = request.args.get('include_undated') == '1'
     show_all_records = request.args.get('show_all_records') == '1'
@@ -4015,10 +4010,22 @@ def get_production_orders_context():
     date_condition = ' AND '.join(date_conditions) if date_conditions else 'tab1.data_form IS NOT NULL'
     if include_undated:
         date_condition = '(tab1.data_form IS NULL OR (' + date_condition + '))'
-    sql = sql.replace('ORDER BY tab1.data_prod DESC', 'WHERE ' + date_condition + ' ORDER BY tab1.data_prod DESC')
+    condition, params = date_condition, date_params
+    if serial_search:
+        serial = re.fullmatch(r'(?:([A-Z]+)\s*-\s*)?([0-9]+)', serial_search, re.ASCII | re.IGNORECASE)
+        if serial:
+            prefix, number = serial.groups()
+            condition = "sn.sn = %s AND TRIM(sn.mes_po_id) <> ''"
+            params = [number.lstrip('0') or '0']
+            if prefix:
+                condition += ' AND UPPER(sn.prefix) = %s'
+                params.append(prefix.upper())
+        else:
+            condition, params = '1 = 0', []
+    sql = sql.replace('ORDER BY tab1.data_prod DESC', 'WHERE ' + condition + ' ORDER BY tab1.data_prod DESC')
     cursor = mysql.new_cursor(dictionary=True)
     try:
-        cursor.execute(sql, date_params)
+        cursor.execute(sql, params)
         production_orders = cursor.fetchall()
     finally:
         cursor.close()
@@ -4036,15 +4043,37 @@ REPAIR_LOCATIONS = ('odlewnia', 'szlifiernia', 'spawalnia', 'obróbka CNC', 'mal
 PRODUCTION_ORDER_REPAIR_MODES = {'mechaniczny', 'kontrola', 'biuro', 'malarnia'}
 
 
+def load_production_order_defect_status(orders):
+    form_ids = sorted({item['assigned_form_id'] for item in orders if item['assigned_form_id']})
+    statuses = {}
+    for offset in range(0, len(form_ids), 500):
+        batch = form_ids[offset:offset + 500]
+        placeholders = ', '.join(['%s'] * len(batch))
+        for defect in query_db(f"""
+            SELECT form_id, sn, MAX(CASE WHEN decyzja LIKE %s THEN 2 ELSE 1 END) AS severity
+            FROM defects
+            WHERE form_id IN ({placeholders}) AND TRIM(decyzja) NOT IN ('', '-')
+            GROUP BY form_id, sn
+        """, ('%złomować%', *batch)):
+            statuses[(defect['form_id'], defect['sn'])] = 'scrap' if defect['severity'] == 2 else 'rework'
+    for item in orders:
+        item['defect_status'] = statuses.get((item['assigned_form_id'], item['assigned_sn']))
+
+
 @app.route("/production_orders", methods=['GET'])
 @login_required()
 def production_orders():
-    context = get_production_orders_context()
+    serial_search = request.args.get('sn', '').strip()
+    context = get_production_orders_context(serial_search)
+    load_production_order_defect_status(context['production_orders'])
     can_manage_repairs = g.user.mode in PRODUCTION_ORDER_REPAIR_MODES
     if can_manage_repairs:
         load_active_production_order_repairs(context['production_orders'])
-    return render_template("production_orders.html", can_manage_repairs=can_manage_repairs,
-                           repair_locations=REPAIR_LOCATIONS, **context)
+    response = make_response(render_template("production_orders.html", serial_search=serial_search,
+                                             can_manage_repairs=can_manage_repairs,
+                                             repair_locations=REPAIR_LOCATIONS, **context))
+    response.cache_control.no_cache = True
+    return response
 
 
 @app.post("/production_orders")
@@ -4053,7 +4082,7 @@ def production_orders():
 def manage_production_order_repair():
     if g.user.mode not in PRODUCTION_ORDER_REPAIR_MODES:
         abort(403)
-    return save_production_order_repair('production_orders')
+    return save_production_order_repair('production_orders', **({'sn': request.args['sn']} if 'sn' in request.args else {}))
 
 
 def save_production_order_repair(return_endpoint, **return_params):
@@ -6781,16 +6810,60 @@ def quality2():
         return render_template("quality2.html", data=data, data2=data2) 
 
 
+def get_defect_forms(date_range=None):
+    sql = """
+        SELECT f.id, f.produkt_id, f.nazwa, f.operator, f.defect,
+               p.nazwa_produktu, p.data_zalania, p.komentarz_zalew,
+               p.broken, p.filtr, p.repeated
+        FROM lista_formowania_formy_v2 f
+        JOIN lista_formowania_v2 p ON p.id = f.produkt_id
+        WHERE (p.broken = 'tak' OR p.filtr = 'tak' OR p.repeated = '1')
+    """
+    if date_range:
+        sql += " AND p.data_zalania >= %s AND p.data_zalania < %s"
+    return query_db(sql + " ORDER BY f.id DESC", date_range)
+
+
 @app.route("/defects", methods=['POST', 'GET'])
 def defects():
     if not g.user:
-        flash(f'Login required.')
+        flash('Login required.')
         return redirect(url_for('login'))
-    else:
-        data = query_db("SELECT tab1.*, tab3.prefix FROM defects tab1 LEFT JOIN lista_formowania_v2 tab2 ON tab1.form_id = tab2.id LEFT JOIN produkty tab3 ON tab2.id_produktu = tab3.produkt_id ORDER BY tab1.id DESC LIMIT 1000")
-        operators = query_db("SELECT DISTINCT Operator FROM defects")
-        msg="Recent 1000 defects"
-        return render_template("defects.html", data=data, operators=operators, info=msg)
+
+    date_from = request.args.get('date_from', '')
+    date_to = request.args.get('date_to', '')
+    date_range = None
+    if date_from or date_to:
+        try:
+            start = datetime.date.fromisoformat(date_from)
+            end = datetime.date.fromisoformat(date_to)
+            if start > end:
+                raise ValueError
+            date_from, date_to = start.isoformat(), end.isoformat()
+            date_range = (date_from, (end + timedelta(days=1)).isoformat())
+        except (ValueError, OverflowError):
+            abort(400, description='Podaj poprawny zakres dat raportu.')
+
+    sql = """
+        SELECT d.*, p.prefix
+        FROM defects d
+        LEFT JOIN lista_formowania_v2 f ON d.form_id = f.id
+        LEFT JOIN produkty p ON f.id_produktu = p.produkt_id
+    """
+    if date_range:
+        sql += " WHERE COALESCE(d.data, d.czas) >= %s AND COALESCE(d.data, d.czas) < %s"
+    sql += " ORDER BY d.id DESC"
+    if not date_range:
+        sql += " LIMIT 1000"
+
+    data = query_db(sql, date_range)
+    operators = query_db("SELECT DISTINCT Operator FROM defects")
+    forms = get_defect_forms(date_range)
+    info = 'Braki i formy' if date_range else 'Recent 1000 defects'
+    return render_template("defects.html", data=data, operators=operators, info=info, forms=forms,
+                           date_from=date_from, date_to=date_to,
+                           active_tab='formy' if request.args.get('tab') == 'formy' else 'odlewy')
+
 
 @app.route("/defects_all", methods=['POST', 'GET'])
 def defects_all():
@@ -6885,6 +6958,11 @@ def item_history(id):
         f = adv_search(id)
         return render_template("item_history.html", items=query, total=total[0]['n'], formed=formed[0]['n'], casted=casted[0]['n'], knockout=knockout[0]['n'], flasks=f, id=id) 
     
+def production_order_defect_filters():
+    return {key: request.args[key] for key in ('min_date', 'max_date', 'include_undated', 'show_all_records', 'sn')
+            if key in request.args}
+
+
 @app.route("/defects_item/<id>", methods=['POST', 'GET'])
 def defects_item(id):
     if not g.user:
@@ -6902,7 +6980,13 @@ def defects_item(id):
         product = query_db("SELECT f.nazwa_produktu, p.waga_zeliwa FROM lista_formowania_v2 f LEFT JOIN produkty p ON p.produkt_id=f.id_produktu WHERE f.id=%s", (ids,))
         if not product:
             abort(404)
+        from_production_orders = request.args.get('from_production_orders') == '1'
+        order_filters = production_order_defect_filters() if from_production_orders else {}
+        return_to_orders = url_for('production_orders', **order_filters) if from_production_orders else None
+        add_defect_url = (url_for('add_defect', id=id, from_production_orders=1, **order_filters)
+                          if from_production_orders else url_for('add_defect', id=id))
         return render_template("defects_item.html", item_idsn_glob=id, attachments=res, defects=res2, defnum=defnum,
+                               return_to_orders=return_to_orders, add_defect_url=add_defect_url,
                                nazwa=product[0]['nazwa_produktu'], weight_kg=product[0]['waga_zeliwa'],
                                repair_rates=REPAIR_RATES, repair_minutes=REPAIR_MINUTES, welding_minutes=WELDING_MINUTES,
                                thread_repair_decisions=THREAD_REPAIR_DECISIONS,
@@ -7260,6 +7344,9 @@ def add_defect(id):
         flash(f'Login required.')
         return redirect(url_for('login'))
     else:
+        from_production_orders = request.args.get('from_production_orders') == '1'
+        return_params = (dict(from_production_orders=1, **production_order_defect_filters())
+                         if from_production_orders else {})
         params = id.split('_')
         ids = params[0]
         sn = params[1]
@@ -7297,16 +7384,18 @@ def add_defect(id):
             )
         except ValueError as error:
             flash(str(error))
-            return redirect(url_for('defects_item', id=id))
+            return redirect(url_for('defects_item', id=id, **return_params))
         result = query_update_new(
             "INSERT INTO defects (sn, form_id, karta_brakow, data, wada, miejsce, decyzja, product, operator, koszt_zlej_jakowsci) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (sn, ids, nr_karta_braku, defect_date, rodzaj_braku, miejsce, decyzja, nazwa_produktu, operator, cost),
             return_last_id=True)
         if not result:
             flash('Nie udało się zapisać braku. Spróbuj ponownie.')
-            return redirect(url_for('defects_item', id=id))
+            return redirect(url_for('defects_item', id=id, **return_params))
         _, defect_id = result
         defects_history(defect_id, 'add_new_defect', operator)
+        if from_production_orders:
+            return redirect(url_for('defects_item', id=id, **return_params), code=303)
         return redirect_to_previous('defects')
 
 @app.route("/edit_defect/<id>", methods=['POST'])

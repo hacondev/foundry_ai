@@ -79,7 +79,7 @@
         <div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
           <h1 class="h2">Defect adding form</h1>
             <div class="btn-toolbar mb-2 mb-md-0">
-            </div><a onclick="window.history.back()" class="btn btn-primary" role="button" aria-pressed="true">Powrót</a>
+            </div><a {% if return_to_orders %}href="{{ return_to_orders }}"{% else %}onclick="window.history.back()"{% endif %} class="btn btn-primary" role="button" aria-pressed="true">Powrót</a>
         </div>
 
         <div class="row">
@@ -87,7 +87,7 @@
           {% with messages = get_flashed_messages() %}
             {% for message in messages %}<div class="alert alert-warning" role="alert">{{ message }}</div>{% endfor %}
           {% endwith %}
-          <form action="/add_defect/{{ item_idsn_glob }}" method="POST">
+          <form action="{{ add_defect_url }}" method="POST">
             <!--div class="form-group">
               <label for="kartabr">Karta braków</label>
               <input type="text" class="form-control" id="kartabr" name="kartabr" aria-describedby="emailHelp">
