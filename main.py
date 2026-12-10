@@ -3982,6 +3982,71 @@ def load_active_production_order_repairs(production_orders):
             item['has_active_repair'] = bool(item['active_repairs'])
 
 
+def get_sap_order_fallbacks(prefix, number):
+    links = query_db("""
+        SELECT s.id, TRIM(s.mes_po_id) AS mes_po_id, f.id_produktu, f.nazwa_produktu,
+               f.data_zaformowania, f.data_zalania, f.data_wybicia
+        FROM lista_formowania_sn s
+        LEFT JOIN lista_formowania_v2 f ON f.id = s.produkt_id
+        WHERE UPPER(s.prefix) = %s AND s.sn = %s AND COALESCE(s.canceled, 0) <> 1
+          AND s.mes_po_id IS NOT NULL AND TRIM(s.mes_po_id) <> ''
+        ORDER BY s.id DESC
+    """, (prefix, number))
+    positions = {}
+    for link in links:
+        key = re.fullmatch(r'(17|198)-([0-9]+)-([0-9]+)', link['mes_po_id'])
+        if key:
+            positions.setdefault(tuple(map(int, key.groups())), link)
+    if not positions:
+        return [], {}
+
+    orders = []
+    missing_positions = {}
+    with closing(get_mssql_connection()) as connection, closing(connection.cursor()) as cursor:
+        for (obj_type, doc_entry, line_num), link in positions.items():
+            if obj_type == 198:
+                cursor.execute("""
+                    SELECT 1
+                    FROM dbo.OFCT f
+                    JOIN dbo.FCT1 l ON l.AbsID = f.AbsID
+                    WHERE f.AbsID = ? AND l.LineID = ?
+                """, doc_entry, line_num)
+                if cursor.fetchone() is None:
+                    missing_positions[link['mes_po_id']] = link
+                continue
+
+            cursor.execute("""
+                SELECT CASE WHEN h.CANCELED = 'N' AND (h.DocStatus = 'C' OR l.LineStatus = 'C')
+                            THEN 1 ELSE 0 END AS is_closed,
+                       h.DocEntry AS id,
+                       CONCAT(h.ObjType, '-', h.DocEntry, '-', l.LineNum) AS unique_id,
+                       h.NumAtCard AS nr_oferty, h.DocNum AS nr_dok, h.ObjType AS obj_type,
+                       h.U_IhrAufNr AS nr_zam_klienta, h.CardCode AS kod_ph, h.CardName AS ph,
+                       l.ItemCode AS item_index, g.ItmsGrpNam AS grupa_t,
+                       l.Dscription AS opis_nazwa, l.U_OpisJO AS obca, 1 AS ilosc,
+                       CASE WHEN i.SWght1Unit = 6 THEN i.SWeight1 * 1000 ELSE i.SWeight1 END AS waga_jedn,
+                       l.U_modell AS nr_kat, i.U_Nr_rys AS nr_rys,
+                       COALESCE(NULLIF(l.U_FTXAFM, ''), l.U_NrBudBau) AS nr_bud,
+                       l.U_Pozycja AS nr_poz, l.U_idSTILL AS nr_still, l.U_NrRys AS nr_seq,
+                       h.UpdateDate AS data_dokakt,
+                       CASE WHEN h.DocType = 'S' THEN h.DocDueDate ELSE l.ShipDate END AS data_dostawy
+                FROM dbo.ORDR h
+                JOIN dbo.RDR1 l ON l.DocEntry = h.DocEntry
+                LEFT JOIN dbo.OITM i ON i.ItemCode = l.ItemCode
+                LEFT JOIN dbo.OITB g ON g.ItmsGrpCod = i.ItmsGrpCod
+                WHERE h.DocEntry = ? AND l.LineNum = ? AND h.ObjType = '17'
+            """, doc_entry, line_num)
+            row = cursor.fetchone()
+            if row is None:
+                missing_positions[link['mes_po_id']] = link
+            else:
+                order = dict(zip((column[0] for column in cursor.description), row))
+                if order.pop('is_closed'):
+                    order['waga_calk'] = order['waga_jedn']
+                    orders.append(order)
+    return orders, missing_positions
+
+
 def get_production_orders_context(serial_search=''):
     today = datetime.date.today()
     include_undated = request.args.get('include_undated') == '1'
@@ -4011,6 +4076,7 @@ def get_production_orders_context(serial_search=''):
     if include_undated:
         date_condition = '(tab1.data_form IS NULL OR (' + date_condition + '))'
     condition, params = date_condition, date_params
+    full_serial = None
     if serial_search:
         serial = re.fullmatch(r'(?:([A-Z]+)\s*-\s*)?([0-9]+)', serial_search, re.ASCII | re.IGNORECASE)
         if serial:
@@ -4020,6 +4086,7 @@ def get_production_orders_context(serial_search=''):
             if prefix:
                 condition += ' AND UPPER(sn.prefix) = %s'
                 params.append(prefix.upper())
+                full_serial = (prefix.upper(), params[0])
         else:
             condition, params = '1 = 0', []
     sql = sql.replace('ORDER BY tab1.data_prod DESC', 'WHERE ' + condition + ' ORDER BY tab1.data_prod DESC')
@@ -4027,6 +4094,42 @@ def get_production_orders_context(serial_search=''):
     try:
         cursor.execute(sql, params)
         production_orders = cursor.fetchall()
+        if not production_orders and full_serial:
+            try:
+                closed_orders, missing_positions = get_sap_order_fallbacks(*full_serial)
+            except pyodbc.Error:
+                app.logger.exception('Nie udało się sprawdzić pozycji w SAP.')
+                flash('Nie udało się sprawdzić pozycji w SAP.')
+                closed_orders, missing_positions = [], {}
+            fallback_orders = closed_orders + [
+                dict(id=link['id'], unique_id=mes_id, obj_type=mes_id.split('-', 1)[0], ilosc=1,
+                     data_form=link['data_zaformowania'], data_wybij=link['data_wybicia'])
+                for mes_id, link in missing_positions.items()
+            ]
+            if fallback_orders:
+                # Reuse the production table joins and casting history for both fallback sources.
+                columns = (
+                    'id', 'unique_id', 'nr_oferty', 'nr_dok', 'obj_type', 'nr_zam_klienta', 'kod_ph', 'ph',
+                    'item_index', 'grupa_t', 'opis_nazwa', 'obca', 'ilosc', 'waga_jedn', 'waga_calk',
+                    'nr_kat', 'nr_rys', 'nr_bud', 'nr_poz', 'nr_still', 'nr_seq', 'tyg_wysylki', 'tyg_wypr',
+                    'data_dokakt', 'data_dostawy', 'data_wysylki', 'data_prod', 'data_mal', 'data_obr',
+                    'data_szlif', 'data_wybij', 'data_form', 'updated_at',
+                )
+                projection = ', '.join(f'%s AS {column}' for column in columns)
+                source = ' UNION ALL '.join('SELECT ' + projection for _ in fallback_orders)
+                fallback_sql = f'WITH fallback_orders AS ({source}) ' + sql.replace('open_orders_sap', 'fallback_orders')
+                order_params = [order.get(column) for order in fallback_orders for column in columns]
+                cursor.execute(fallback_sql, order_params + params)
+                production_orders = cursor.fetchall()
+                for order in production_orders:
+                    mes_data = missing_positions.get(order['unique_id'])
+                    if mes_data:
+                        order['missing_sap_position'] = True
+                        order['index_odlew'] = mes_data['id_produktu']
+                        order['nazwa_odlew'] = mes_data['nazwa_produktu']
+                        order['data_zalania'] = order['data_zalania'] or mes_data['data_zalania']
+                    else:
+                        order['closed_sap_order'] = True
     finally:
         cursor.close()
     update_time = query_db("SELECT MAX(updated_at) AS updated_at FROM open_orders_sap")

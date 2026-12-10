@@ -322,7 +322,14 @@
                   <tr{% if item.defect_status %} class="production-defect-{{ item.defect_status }}"{% endif %}{% if can_manage_repairs and has_serial %} tabindex="0" aria-haspopup="dialog" data-repair-serial="{{ serial }}" data-repair-serial-id="{{ item.assigned_serial_id }}"
                       data-repair-form-id="{{ item.assigned_form_id|default('', true) }}" data-active-repairs='{{ item.active_repairs|default([], true)|tojson }}'{% endif %}>
                       {{ production_serial(item) }}
-                      <td>{{ production_value(item["unique_id"]) }}</td>
+                      <td>
+                          {{ production_value(item["unique_id"]) }}
+                          {% if item.missing_sap_position %}
+                              <span class="badge badge-warning">Brak pozycji w SAP</span>
+                          {% elif item.closed_sap_order %}
+                              <span class="badge badge-secondary" title="Zamknięte zamówienie lub pozycja w SAP">Zamknięte w SAP</span>
+                          {% endif %}
+                      </td>
                       <!-- <td>{{ production_value(item["nr_oferty"]) }}</td>
                       <td>{{ production_value(item["nr_dok"]) }}</td>
                       <td>{{ production_value(item["obj_type"]) }}</td> -->
